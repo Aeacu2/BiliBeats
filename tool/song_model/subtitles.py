@@ -54,21 +54,27 @@ def signed(params, cookies):
     if _mixin is None:
         nav = get('https://api.bilibili.com/x/web-interface/nav', cookies) or {}
         img = (nav.get('data') or {}).get('wbi_img') or {}
-        key = lambda u: u.rsplit('/', 1)[-1].split('.')[0]
+        key = lambda u: (u or '').rsplit('/', 1)[-1].split('.')[0]
         raw = key(img.get('img_url', '')) + key(img.get('sub_url', ''))
-        _mixin = reduce(lambda s, i: s + raw[i], MIX, '')[:32] if len(raw) >= 64 else ''
+        if len(raw) >= 64:
+            _mixin = reduce(lambda s, i: s + raw[i], MIX, '')[:32]
+    mixin = _mixin or ''
     p = dict(params, wts=int(time.time()))
     p = {k: re.sub(r"[!'()*]", '', str(v)) for k, v in sorted(p.items())}
     q = urllib.parse.urlencode(p)
-    return q + '&w_rid=' + hashlib.md5((q + _mixin).encode()).hexdigest()
+    return q + '&w_rid=' + hashlib.md5((q + mixin).encode()).hexdigest()
 
 
 # ---- caches ---------------------------------------------------------------------------------------
 def cache(name):
     path = find(name); data = {}
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     if os.path.exists(path):
-        for line in open(path, encoding='utf-8'):
-            o = json.loads(line); data[o['k']] = o['v']
+        with open(path, encoding='utf-8') as f:
+            for line in f:
+                o = json.loads(line); data[o['k']] = o['v']
     def put(k, v):
         data[k] = v
         with open(path, 'a', encoding='utf-8') as f: f.write(json.dumps({'k': k, 'v': v}, ensure_ascii=False) + '\n')
@@ -90,12 +96,19 @@ def subtitles_of(bvid, cookies, subs, put):
     if usable:
         ai = lambda s: s.get('type') == 1 or str(s.get('lan', '')).startswith('ai-')
         usable.sort(key=lambda s: (2 if ai(s) else 0) + (0 if 'zh' in str(s.get('lan', '')).lower() else 1))
-        pick = usable[0]; url = pick['subtitle_url']
-        url = ('https:' + url) if url.startswith('//') else url.replace('http:', 'https:')
+        pick = usable[0]; url = pick['subtitle_url'].strip()
+        if url.startswith('//'):
+            url = 'https:' + url
+        elif url.startswith('http://'):
+            url = 'https://' + url[len('http://'):]
         body = get(url)
         if body is None: return None
-        out = {'state': 'ai' if ai(pick) else 'cc',
-               'lines': sorted([[b['from'], b['to'], b['content'].strip()] for b in body.get('body', []) if b.get('content', '').strip()])}
+        lines = []
+        for b in (body.get('body') or []):
+            text = (b.get('content') or '').strip()
+            if text:
+                lines.append([b.get('from', 0), b.get('to', 0), text])
+        out = {'state': 'ai' if ai(pick) else 'cc', 'lines': sorted(lines)}
     put(bvid, out); time.sleep(0.4)
     return out
 
@@ -176,12 +189,13 @@ def main():
         s = subtitles_of(row['bvid'], cookies, subs, put_sub)
         states[s['state'] if s else 'failed'] += 1
         if not s or not s['lines']: continue
-        gold = [g for g in [row['label']] + list(row.get('alt') or []) if g]
+        gold = [g for g in [row.get('label')] + list(row.get('alt') or []) if g]
         golds = {E.norm(g['song']) for g in gold}
         best = lambda title, artist: max((compare(s['lines'], l) for l in (lyrics_of(title, artist, lyr, put_lyr) or [])),
                                          key=lambda m: (m['matched'], m['precision']), default=None)
         if gold:
-            m = best(gold[0]['song'], ' '.join(E.perf(gold[0], row['up'])))
+            m = max((hit for g in gold if (hit := best(g['song'], ' '.join(E.perf(g, row['up']))))),
+                    key=lambda hit: (hit['matched'], hit['precision']), default=None)
             if m: right_m.append(m)
         cands = []
         R = E.rule_answer(o); M = x['ans'] and (x['ans'][0], list(x['ans'][1]))
@@ -200,6 +214,8 @@ def main():
 
     n = len(data)
     print(f'{a.set}: {n} videos')
+    if n == 0:
+        return
     print('  subtitles:', ', '.join(f'{k}={v} ({v / n:.0%})' for k, v in states.most_common()))
     print(f'  compared: right song {len(right_m)} videos, wrong candidates {len(wrong_m)}')
     print('  thresholds (matched, precision, coverage): confirms right / wrong')

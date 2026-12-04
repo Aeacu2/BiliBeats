@@ -21,9 +21,10 @@ Future<String?> pickCoverImage(String prefix) async {
     if (!await dir.exists()) await dir.create(recursive: true);
     final name = image.path.split(RegExp(r'[/\\]')).last;
     final dot = name.lastIndexOf('.');
-    final ext = dot > 0 && dot < name.length - 1
+    final rawExt = dot > 0 && dot < name.length - 1
         ? name.substring(dot + 1).replaceAll(RegExp(r'[^A-Za-z0-9]'), '')
-        : 'jpg';
+        : '';
+    final ext = rawExt.isEmpty ? 'jpg' : rawExt;
     final saved = File(
         '${dir.path}/${prefix}_${DateTime.now().millisecondsSinceEpoch}.$ext');
     await File(image.path).copy(saved.path);

@@ -11,14 +11,27 @@ class SearchHistory {
 
   static Future<List<String>>? _loading;
 
-  static Future<List<String>> _entries() => _loading ??= _load();
+  static Future<List<String>> _entries() =>
+      _loading ??= _load().catchError((Object e, StackTrace st) {
+        _loading = null;
+        Error.throwWithStackTrace(e, st);
+      });
 
   static Future<List<String>> _load() async =>
       await StoreFiles.load(_file, _parse) ?? <String>[];
 
   static List<String> _parse(String text) {
     final list = StoreFiles.unwrap(jsonDecode(text)) as List<dynamic>? ?? [];
-    return [for (final e in list) e.toString()];
+    final seen = <String>{};
+    final out = <String>[];
+    for (final e in list) {
+      if (e is! String) continue;
+      final q = e.trim();
+      if (q.isEmpty || !seen.add(q)) continue;
+      out.add(q);
+      if (out.length >= _limit) break;
+    }
+    return out;
   }
 
   static Future<List<String>> get() async => List.of(await _entries());
@@ -31,8 +44,10 @@ class SearchHistory {
     entries
       ..remove(q)
       ..insert(0, q);
-    if (entries.length > _limit) entries.removeLast();
-    await StoreFiles.save(_file, entries);
+    while (entries.length > _limit) {
+      entries.removeLast();
+    }
+    await StoreFiles.save(_file, List<String>.of(entries));
     return List.of(entries);
   }
 

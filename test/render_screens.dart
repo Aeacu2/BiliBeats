@@ -329,7 +329,7 @@ void main({bool accountOnly = false}) {
       await settle(tester);
       await tester.tap(find.text('哔哩哔哩账号'));
       await shot(tester, 'account_options');
-      await tester.tap(find.text('导入收藏夹 / 检查更新'));
+      await tester.tap(find.text('B 站收藏夹 → BiliBeats'));
       await shot(tester, 'favorite_folders');
       await tester.tap(find.text('夜里听'));
       await shot(tester, 'favorite_selection');

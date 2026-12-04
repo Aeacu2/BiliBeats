@@ -49,6 +49,7 @@ class LyricsStore {
   static final Map<String, int> _revisions = {};
   static int _nextRevision = 0;
   static Future<void>? _loading;
+  static Future<void>? _activePersist;
   static bool _loaded = false;
 
   static int revisionOf(String trackId) => _revisions[trackId] ?? 0;
@@ -60,9 +61,16 @@ class LyricsStore {
 
   static Future<void> _load() async {
     try {
+      await StoreFiles.pathOf(_file);
+    } catch (e) {
+      debugPrint('LyricsStore: no documents directory: $e');
+      _loading = null;
+      return;
+    }
+    try {
       final text = await StoreFiles.readText(_file);
       if (text != null) {
-        final parsed = await compute(_parseLyricsFile, text);
+        final parsed = await _parseOffThread(text);
         // Anything registered while loading is newer than the file.
         final session = Map.of(_entries);
         _entries
@@ -79,6 +87,19 @@ class LyricsStore {
     }
     _loaded = true;
     _clearedBeforeLoad.clear();
+  }
+
+  static Future<Map<String, Lyrics>> _parseOffThread(String text) async {
+    try {
+      return await compute(_parseLyricsFile, text);
+    } on FormatException {
+      rethrow;
+    } on TypeError {
+      rethrow;
+    } catch (e) {
+      debugPrint('LyricsStore: isolate parse failed, parsing inline: $e');
+      return _parseLyricsFile(text);
+    }
   }
 
   static Future<Lyrics?> get(String trackId) async {
@@ -107,11 +128,26 @@ class LyricsStore {
     return _persistIfCurrent(trackId, revision);
   }
 
-  static Future<void> _persistIfCurrent(String trackId, int revision) async {
-    await _ensureLoaded();
-    // A newer deliberate change will write (and already holds the truth).
-    if (revisionOf(trackId) != revision) return;
-    await _persist();
+  static Future<void> _persistIfCurrent(String trackId, int revision) {
+    late final Future<void> self;
+    Future<void> run() async {
+      await _ensureLoaded();
+      // A newer deliberate change will write (and already holds the truth).
+      if (revisionOf(trackId) != revision) {
+        final active = _activePersist;
+        if (active != null && !identical(active, self)) {
+          await active;
+        }
+        return;
+      }
+      await _persist();
+    }
+
+    self = run();
+    _activePersist = self;
+    return self.whenComplete(() {
+      if (identical(_activePersist, self)) _activePersist = null;
+    });
   }
 
   /// Stores an automatic match unless the listener has decided otherwise

@@ -135,25 +135,31 @@ class SubtitleMatcher {
       List<({double from, List<double> shifts})> candidates) {
     if (candidates.length < SubtitleMatch.minMatched) return null;
     const window = 1.0;
+    bool coversEnds(double d) =>
+        candidates.first.shifts.any((x) => (x - d).abs() <= window) &&
+        candidates.last.shifts.any((x) => (x - d).abs() <= window);
+
     double? best;
     var support = 0;
+    var bestCoversEnds = false;
     for (final c in candidates) {
       for (final d in c.shifts) {
         var n = 0;
         for (final other in candidates) {
           if (other.shifts.any((x) => (x - d).abs() <= window)) n++;
         }
-        if (n > support) {
+        final ends = coversEnds(d);
+        if (n > support || (n == support && ends && !bestCoversEnds)) {
           support = n;
           best = d;
+          bestCoversEnds = ends;
         }
       }
     }
     if (best == null ||
         support < SubtitleMatch.minMatched ||
         support / candidates.length < 0.75 ||
-        !candidates.first.shifts.any((x) => (x - best!).abs() <= window) ||
-        !candidates.last.shifts.any((x) => (x - best!).abs() <= window)) {
+        !bestCoversEnds) {
       return null;
     }
     final agreeing = <double>[
@@ -187,7 +193,7 @@ class SubtitleMatcher {
   static bool looksSung(Subtitles subtitles) {
     final lines = [
       for (final l in subtitles.lines)
-        if (normalize(l.text).length >= 2) normalize(l.text),
+        if (normalize(l.text).length >= 3) normalize(l.text),
     ];
     if (lines.length < 8 || lines.toSet().length < 6) return false;
     // Talk runs in long sentences; a song in short lines.
@@ -210,8 +216,22 @@ class SubtitleMatcher {
 
   /// Subtitles shown as lyrics: timed against this very video, so with no
   /// shift to make.
-  static List<LyricLine> asLyrics(Subtitles subtitles) => [
-        for (final l in subtitles.lines)
-          LyricLine(time: math.max(0, l.from), text: l.text),
-      ];
+  static List<LyricLine> asLyrics(Subtitles subtitles) {
+    final indexed = [
+      for (var i = 0; i < subtitles.lines.length; i++)
+        if (subtitles.lines[i].text.trim().isNotEmpty)
+          (
+            i,
+            LyricLine(
+              time: math.max(0.0, subtitles.lines[i].from),
+              text: subtitles.lines[i].text.trim(),
+            ),
+          ),
+    ];
+    indexed.sort((a, b) {
+      final byTime = a.$2.time.compareTo(b.$2.time);
+      return byTime != 0 ? byTime : a.$1.compareTo(b.$1);
+    });
+    return [for (final item in indexed) item.$2];
+  }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -30,10 +31,27 @@ class SongIdentity {
   String toString() => 'SongIdentity($title, $artist, exact: $exact)';
 }
 
+class _FailureFlag {
+  bool failed = false;
+}
+
 class LyricsEngine {
   static final HttpClient _client = biliHttpClient();
 
   static const Duration _timeout = Duration(seconds: 10);
+
+  static final Object _failureZoneKey = Object();
+
+  /// Records a failure for the active [autoFetchLyricsChecked] call, if any.
+  static void recordZoneFailure() {
+    final flag = Zone.current[_failureZoneKey];
+    if (flag is _FailureFlag) flag.failed = true;
+  }
+
+  static void _recordFailure() {
+    _httpFailures++;
+    recordZoneFailure();
+  }
 
   /// Stands between the engine and the network in tools that replay a
   /// labelled set many times over (test/tools/rules_dump.dart): given the
@@ -43,10 +61,25 @@ class LyricsEngine {
       httpCache;
 
   static Future<String?> _httpGet(String urlStr,
-      {Map<String, String>? headers}) {
+      {Map<String, String>? headers}) async {
     final cache = httpCache;
     if (cache == null) return _fetch(urlStr, headers: headers);
-    return cache(urlStr, () => _fetch(urlStr, headers: headers));
+    var fetchFailed = false;
+    try {
+      final res = await cache(urlStr, () async {
+        final body = await _fetch(urlStr, headers: headers);
+        if (body == null) fetchFailed = true;
+        return body;
+      });
+      if (res == null && !fetchFailed) {
+        _recordFailure();
+      }
+      return res;
+    } catch (e) {
+      debugPrint('Lyrics HTTP cache error: $e');
+      _recordFailure();
+      return null;
+    }
   }
 
   static Future<String?> _fetch(String urlStr,
@@ -63,7 +96,7 @@ class LyricsEngine {
     } catch (e) {
       debugPrint('Lyrics HTTP error: $e');
     }
-    _httpFailures++;
+    _recordFailure();
     return null;
   }
 
@@ -122,7 +155,10 @@ class LyricsEngine {
 
   // Shared structural regexes: cleaning and candidate generation must strip
   // exactly the same brackets, or the two paths disagree on the same title.
-  static final RegExp htmlTag = RegExp(r'<[^>]+>');
+  static final RegExp htmlTag = RegExp(r'</?[a-zA-Z][^>]*>');
+  static final RegExp _htmlEntity = RegExp(
+    r'&(?:amp|lt|gt|quot|apos|nbsp|#\d+|#[xX][0-9a-fA-F]+);',
+  );
   static final RegExp bracketContent = RegExp(r'[【\[]([^】\]]+)[】\]]');
   static final RegExp bookBracket = RegExp(r'[《「『]([^》」』]+)[》」』]');
   static final RegExp bracketStripper =
@@ -184,15 +220,42 @@ class LyricsEngine {
     return best == null ? null : _knownArtists[best];
   }
 
+  /// Decodes common named and numeric XML/HTML entities in a single pass.
+  static String unescapeHtml(String input) {
+    if (!input.contains('&')) return input;
+    return input.replaceAllMapped(_htmlEntity, (m) {
+      final raw = m.group(0)!;
+      switch (raw) {
+        case '&amp;':
+          return '&';
+        case '&lt;':
+          return '<';
+        case '&gt;':
+          return '>';
+        case '&quot;':
+          return '"';
+        case '&apos;':
+          return "'";
+        case '&nbsp;':
+          return ' ';
+        default:
+          final isHex = raw[2] == 'x' || raw[2] == 'X';
+          final digits = raw.substring(isHex ? 3 : 2, raw.length - 1);
+          final code = int.tryParse(digits, radix: isHex ? 16 : 10);
+          if (code == null) return raw;
+          final valid = code == 0x09 ||
+              code == 0x0A ||
+              code == 0x0D ||
+              (code >= 0x20 &&
+                  code <= 0x10FFFF &&
+                  (code < 0xD800 || code > 0xDFFF));
+          return valid ? String.fromCharCode(code) : raw;
+      }
+    });
+  }
+
   static String _preprocess(String raw) {
-    return raw
-        .trim()
-        .replaceAll(htmlTag, '')
-        .replaceAll('&amp;', '&')
-        .replaceAll('&lt;', '<')
-        .replaceAll('&gt;', '>')
-        .replaceAll('&quot;', '"')
-        .replaceAll('&#39;', "'")
+    return unescapeHtml(raw.trim().replaceAll(htmlTag, ''))
         // "《大梦归（《兰香如故》主题曲）》": a note inside the song's own
         // brackets would end them early.
         .replaceAll(RegExp(r'[（(][^（）()]*《[^《》]*》[^（）()]*[）)]'), '')
@@ -242,12 +305,6 @@ class LyricsEngine {
             if (seg.length > 1) continue;
           }
           if (tokenNoise.hasMatch(sub)) continue;
-          // tokenNoise residue like "品" after stripping "无损" is meaningless
-          if (sub.length == 1 &&
-              RegExp(r'^[\u4e00-\u9fa5]$').hasMatch(sub) &&
-              tokenNoise.hasMatch(sub)) {
-            continue;
-          }
           out.add(sub);
         }
       }
@@ -368,8 +425,9 @@ class LyricsEngine {
           if (collabToken.isNotEmpty) {
             artist = collabToken.first;
           } else if (betweenTokens.length >= 2 &&
-              betweenTokens.every(
-                  (t) => _looksLikeBareName(t) && !_betweenJunk.contains(t))) {
+              betweenTokens.every((t) =>
+                  _looksLikeBareName(t) &&
+                  !_betweenJunk.contains(t.toLowerCase()))) {
             // "【声生不息】陈楚生 周深 合作舞台《逆光》": several bare names
             // between a tag bracket and the song bracket are collaborating
             // artists — space-separated collabs carry no & marker. Noise
@@ -584,6 +642,9 @@ class LyricsEngine {
     caseSensitive: false,
   );
 
+  static bool _isValidNetEaseJson(dynamic json) =>
+      json is Map && (json['code'] == null || json['code'] == 200);
+
   /// NetEase songs for [query], or null when the request itself failed —
   /// which is not the same answer as "nothing found", and must not be taken
   /// for it. A stalled connection is given one more try.
@@ -613,7 +674,7 @@ class LyricsEngine {
     } catch (_) {
       // A malformed response is a failed lookup, just like an API error.
     }
-    _httpFailures++;
+    _recordFailure();
     return null;
   }
 
@@ -638,12 +699,20 @@ class LyricsEngine {
     final List songs;
     try {
       final json = jsonDecode(body);
-      if (json['code'] != 200) return null;
-      songs = json['result']?['songs'] as List? ?? const [];
+      if (!_isValidNetEaseJson(json)) {
+        _recordFailure();
+        return null;
+      }
+      final result = json['result'];
+      songs = result is Map && result['songs'] is List
+          ? result['songs'] as List
+          : const [];
     } catch (_) {
+      _recordFailure();
       return null;
     }
     final nameNorm = _normalize(songName);
+    if (nameNorm.isEmpty) return const {};
     List<String> performers(Map s) => [
           for (final a in s['ar'] as List? ?? const [])
             if (a is Map && a['name'] is String) a['name'] as String,
@@ -777,7 +846,7 @@ class LyricsEngine {
       _remember(memoKey, null);
       return null;
     }
-    final artistFailuresBefore = _artistLookupFailures;
+    var artistLookupFailed = false;
 
     final parsed = cleanTitle(rawTitle, defaultArtist: uploader);
     final parsedArtist = (parsed['artist'] ?? '').trim();
@@ -820,10 +889,16 @@ class LyricsEngine {
             .hasMatch(hints.description);
     // Nor do they when the title names a singer of its own: 【单依纯】大鱼,
     // tagged 周深, is 单依纯 singing.
-    final titleNamesSinger = titleArtist.isNotEmpty &&
-        (RegExp(r'[&、]').hasMatch(titleArtist) ||
-            (_looksLikeBareName(titleArtist) &&
-                await _netEaseArtistExists(titleArtist)));
+    var titleNamesSinger = false;
+    if (titleArtist.isNotEmpty) {
+      if (RegExp(r'[&、]').hasMatch(titleArtist)) {
+        titleNamesSinger = true;
+      } else if (_looksLikeBareName(titleArtist)) {
+        final exists = await _netEaseArtistExists(titleArtist);
+        if (exists == null) artistLookupFailed = true;
+        titleNamesSinger = exists == true;
+      }
+    }
     if (!isCover && !titleNamesSinger) {
       normCredits += '\x00${tagNorms.join('\x00')}';
       for (final m in _describedSinger.allMatches(hints.description)) {
@@ -835,6 +910,7 @@ class LyricsEngine {
     if (!titleNamesSinger) {
       final names = tags.where(_looksLikeBareName).take(4).toList();
       final known = await Future.wait(names.map(_netEaseArtistExists));
+      if (known.contains(null)) artistLookupFailed = true;
       final i = known.indexOf(true);
       if (i >= 0) tagArtist = names[i];
     }
@@ -909,16 +985,16 @@ class LyricsEngine {
     final sep = separator.firstMatch(_preprocess(rawTitle));
     if (sep != null && bookBracket.firstMatch(rawTitle) == null) {
       final left = _noisyClean(sep.group(1)!).trim();
-      final right = _noisyClean(sep.group(2)!.split(RegExp(r'[|｜丨]')).first)
-          .split(' ')
-          .first
-          .trim();
+      final right =
+          _noisyClean(sep.group(2)!.split(RegExp(r'[|｜丨]')).first).trim();
       if (_looksLikeBareName(left) && _looksLikeBareName(right)) {
         final known = await Future.wait(
             [_netEaseArtistExists(left), _netEaseArtistExists(right)]);
-        if (known[0] != known[1]) {
-          settledSong = known[0] ? right : left;
-          settledArtist = known[0] ? left : right;
+        if (known.contains(null)) {
+          artistLookupFailed = true;
+        } else if (known[0] != known[1]) {
+          settledSong = known[0] == true ? right : left;
+          settledArtist = known[0] == true ? left : right;
         }
       }
     }
@@ -988,7 +1064,7 @@ class LyricsEngine {
     );
     // A search that failed leaves the picture incomplete: what the others
     // suggest may not be what all of them would have.
-    var incomplete = results.contains(null);
+    var incomplete = results.contains(null) || artistLookupFailed;
     final titleTokens = {
       for (final t in _noisyClean(pre).split(' ')) _normalize(t),
     };
@@ -1011,10 +1087,12 @@ class LyricsEngine {
     void consider(Map<String, String> candidate, List<Map> songs) {
       final candNorm = _normalize(candidate['song']!);
       final bracketIdx = int.tryParse(candidate['bookIdx'] ?? '') ?? -1;
+      final seenInSongs = <Object?>{};
 
       for (var rank = 0; rank < songs.length; rank++) {
         final song = songs[rank];
-        final name = ((song['name'] ?? '') as String).trim();
+        final rawName = song['name'];
+        final name = (rawName is String ? rawName : '').trim();
         final cleanName = name.replaceAll(parenSubtitle, '').trim();
         final nameNorm = _normalize(cleanName);
         if (nameNorm.isEmpty || !_isSaneOfficialTitle(cleanName)) continue;
@@ -1054,7 +1132,8 @@ class LyricsEngine {
             nameNorm == normRaw &&
             nameNorm.length > candNorm.length;
 
-        final seconds = ((song['duration'] as num?) ?? 0) / 1000.0;
+        final rawDuration = song['duration'];
+        final seconds = (rawDuration is num ? rawDuration : 0) / 1000.0;
         final gap = durationSeconds > 0 && seconds > 0
             ? (seconds - durationSeconds).abs()
             : double.infinity;
@@ -1100,6 +1179,8 @@ class LyricsEngine {
             continue;
           }
         }
+        final songId = song['id'];
+        if (songId != null && !seenInSongs.add(songId)) continue;
 
         var score = 2.0 + (nameNorm.length.clamp(1, 8)) * 0.25;
         // A tag is not the title setting a name apart: 大鱼海棠 (the film)
@@ -1125,8 +1206,12 @@ class LyricsEngine {
           // cut) when the title promises none of those.
           score -= 1.5;
         }
-        final isLive = _liveMarker.hasMatch(name) ||
-            _liveMarker.hasMatch('${song['album']?['name'] ?? ''}');
+        final album = song['album'];
+        final albumName = album is Map && album['name'] is String
+            ? album['name'] as String
+            : '';
+        final isLive =
+            _liveMarker.hasMatch(name) || _liveMarker.hasMatch(albumName);
         if (isLive == rawIsLive) score += 0.75;
         if (echo) score -= 5.0;
         // Earlier results are the provider's own best guess; later 《…》
@@ -1134,7 +1219,8 @@ class LyricsEngine {
         score -= rank * 0.05;
         score += bookIdx * 0.1;
 
-        if (score > bestScore) {
+        final apart = bookIdx >= 0 || (isolated && !fromTag);
+        if (score > bestScore || (score == bestScore && apart && !bestApart)) {
           bestScore = score;
           best = song;
           // Only the title (or the uploader) can vouch for the artist: a
@@ -1143,7 +1229,6 @@ class LyricsEngine {
           // Nor can it on a cover whose title sets no song apart: the name
           // there may be the original singer's ("这是周深唱的大鱼？") or the
           // one covering — settled below, against who the song belongs to.
-          final apart = bookIdx >= 0 || (isolated && !fromTag);
           bestApart = apart;
           bestRendition = isRendition && !apart && gap > 6;
           bestCredited = inTitle;
@@ -1157,10 +1242,11 @@ class LyricsEngine {
     for (final candidate in queries.values) {
       consider(candidate, results[qi++] ?? const []);
     }
-    if (best == null) {
+    final picked = best;
+    if (picked == null) {
       // Offline or blocked is not "unknown song": stay retryable.
       // Every search answered and none had it: that is an answer.
-      if (!incomplete && _artistLookupFailures == artistFailuresBefore) {
+      if (!incomplete) {
         _remember(memoKey, null);
       }
       return null;
@@ -1170,24 +1256,34 @@ class LyricsEngine {
     // of the title that happens to be a song's name (情歌, 歌手) is then
     // not believed unless the title sets it apart as the song.
     if (hints.musicTitle.isNotEmpty && !bestApart) {
-      _remember(memoKey, null);
+      if (!incomplete) _remember(memoKey, null);
       return null;
     }
 
-    final name = ((best!['name'] ?? '') as String).trim();
+    final name =
+        picked['name'] is String ? (picked['name'] as String).trim() : '';
     final cleanName = name.replaceAll(parenSubtitle, '').trim();
-    final artists = _artistsOf(best!);
+    final artists = _artistsOf(picked);
 
     // On a cover, a name in the title or the tags is either the song's own
     // artist or the one performing it — who may well not be the UP主 (a clip
     // of 周深 covering someone else's song). NetEase knows whose song it is.
     var originals = const <String>{};
     if (isCover && (!bestExact || isRendition)) {
-      final asked = await _originalArtists(cleanName, best!);
+      final asked = await _originalArtists(cleanName, picked);
       if (asked == null) incomplete = true;
-      originals = asked ?? {for (final a in artists) _normalize(a)};
-      bool own(String a) => originals
-          .any((o) => o.contains(_normalize(a)) || _normalize(a).contains(o));
+      originals = asked ??
+          {
+            for (final a in artists)
+              if (_normalize(a).isNotEmpty) _normalize(a),
+          };
+      bool own(String a) {
+        final norm = _normalize(a);
+        if (norm.isEmpty) return false;
+        return originals
+            .any((o) => o.isNotEmpty && (o.contains(norm) || norm.contains(o)));
+      }
+
       // Nobody covers their own song: where the only artists the title
       // credits are the song's own and the recording is not theirs (the
       // length differs), someone else is performing it. Credited to anyone
@@ -1275,7 +1371,7 @@ class LyricsEngine {
     );
     // A singer that could not be looked up (offline) may have decided the
     // credit: not an answer to keep unless the recording itself matched.
-    if (!bestExact && _artistLookupFailures != artistFailuresBefore) {
+    if (!bestExact && artistLookupFailed) {
       return null;
     }
     _remember(memoKey, identity);
@@ -1524,10 +1620,9 @@ class LyricsEngine {
           bracketContent
               .allMatches(title)
               .any((m) => m.group(1)!.trim() == titleArtist)) {
-        final before = _artistLookupFailures;
         final listed = await _netEaseArtistExists(titleArtist);
-        if (_artistLookupFailures != before) unasked = true;
-        if (listed) return answer(partners, fromTitle: true);
+        if (listed == null) unasked = true;
+        if (listed == true) return answer(partners, fromTitle: true);
       }
       // Named only as the ones covered, or not at all: a singer the tags
       // name who is not the song's own, else whoever uploaded it.
@@ -1582,6 +1677,7 @@ class LyricsEngine {
 
   static Future<List<Map>?> _netEaseArtists(String name) async {
     final key = _normalize(name);
+    if (key.isEmpty) return const [];
     final cached = _artistsMemo[key];
     if (cached != null) return cached;
     final body = await _httpGet(
@@ -1605,7 +1701,8 @@ class LyricsEngine {
   static Future<bool?> _netEaseSinger(String name) async {
     if (_normalize(name).isEmpty) return false;
     final artists = await _netEaseArtists(name);
-    return artists?.any((a) => ((a['mvSize'] as num?) ?? 0) > 0);
+    return artists
+        ?.any((a) => (a['mvSize'] is num ? a['mvSize'] as num : 0) > 0);
   }
 
   /// Replaces the NetEase singer lookup in tests (null: could not ask).
@@ -1616,13 +1713,18 @@ class LyricsEngine {
   static Future<String?> _releaseCover(
       String song, List<String> artists) async {
     if (artists.isEmpty) return null;
-    final songs = await _netEaseSearch('${artists.first} $song', limit: 5);
     final songNorm = _normalize(song);
-    final artistNorms = {for (final a in artists) _normalize(a)};
+    if (songNorm.isEmpty) return null;
+    final artistNorms = {
+      for (final a in artists)
+        if (_normalize(a).isNotEmpty) _normalize(a),
+    };
+    if (artistNorms.isEmpty) return null;
+    final songs = await _netEaseSearch('${artists.first} $song', limit: 5);
     for (final s in songs ?? const <Map>[]) {
       final name = '${s['name'] ?? ''}'.replaceAll(parenSubtitle, '');
       if (_normalize(name) != songNorm) continue;
-      final by = _artistsOf(s).map(_normalize);
+      final by = _artistsOf(s).map(_normalize).where((a) => a.isNotEmpty);
       if (!by
           .any((a) => artistNorms.any((o) => o.contains(a) || a.contains(o)))) {
         continue;
@@ -1666,9 +1768,17 @@ class LyricsEngine {
         headers: {'Referer': 'https://music.163.com'},
       );
       if (body == null) return null;
-      final songs = jsonDecode(body)['songs'] as List? ?? const [];
+      final json = jsonDecode(body);
+      if (!_isValidNetEaseJson(json)) {
+        _recordFailure();
+        return null;
+      }
+      final rawSongs = json['songs'];
+      final songs = rawSongs is List ? rawSongs : const [];
       if (songs.isEmpty) return null;
-      final url = songs.first['album']?['picUrl'];
+      final first = songs.first;
+      final album = first is Map ? first['album'] : null;
+      final url = album is Map ? album['picUrl'] : null;
       if (url is! String || url.isEmpty) return null;
       // NetEase serves one stock image for albums without artwork.
       if (url.contains('UeTuwE7pvjBpypWLudqukA') || url.endsWith('/0.jpg')) {
@@ -1677,6 +1787,7 @@ class LyricsEngine {
       return secureUrl(url);
     } catch (e) {
       debugPrint('NetEase cover lookup error: $e');
+      _recordFailure();
       return null;
     }
   }
@@ -1696,15 +1807,12 @@ class LyricsEngine {
 
   /// Whether NetEase lists an artist called exactly [name]: enough to trust
   /// a word the title sets apart as the singer (see [_netEaseSinger] for a
-  /// word that merely stands in it).
-  static int _artistLookupFailures = 0;
-
-  static Future<bool> _netEaseArtistExists(String name) async {
+  /// word that merely stands in it). Returns null when NetEase could not be
+  /// asked.
+  static Future<bool?> _netEaseArtistExists(String name) async {
     if (_normalize(name).isEmpty) return false;
     final artists = await _netEaseArtists(name);
-    // Not asked is not "no": callers treat the count as an open question.
-    if (artists == null) _artistLookupFailures++;
-    return artists?.isNotEmpty ?? false;
+    return artists?.isNotEmpty;
   }
 
   /// Matches a provider song name against a search title. Provider names
@@ -1825,8 +1933,10 @@ class LyricsEngine {
   ///  * Several timestamps sharing one line (`[00:12.00][01:30.00]副歌`) for a
   ///    repeated chorus — previously only the first was kept, so the chorus
   ///    never highlighted on later passes.
-  static final RegExp _lrcTag =
-      RegExp(r'\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]');
+  static final RegExp _lrcTag = RegExp(r'\[(\d{1,3}):(\d{2})(?:[.:](\d+))?\]');
+  static final RegExp _lrcMetaLine = RegExp(
+    r'^(?:\[[a-zA-Z][a-zA-Z0-9_-]*:[^\]]*\]|\[\d{1,3}:\d{2}(?:[.:]\d+)?\])+$',
+  );
 
   static List<LyricLine> parseLrc(String lrcText) {
     if (lrcText.isEmpty) return [];
@@ -1835,13 +1945,24 @@ class LyricsEngine {
     // The line before, when it carried one timestamp: a second line with
     // the same one is its translation (what [toLrc] writes).
     int? pairIndex;
+    // Block-by-block bilingual LRC files put all original lines first, then
+    // jump back to an earlier timestamp for the translation block.
+    final firstAtTime = <double, int>{};
+    var maxTime = -1.0;
+    var foldingBlock = false;
 
     for (final line in lrcText.split('\n')) {
       final matches = _lrcTag.allMatches(line).toList();
-      if (matches.isEmpty) continue;
+      if (matches.isEmpty) {
+        pairIndex = null;
+        continue;
+      }
 
       final text = line.replaceAll(_lrcTag, '').trim();
-      if (text.isEmpty) continue;
+      if (text.isEmpty) {
+        pairIndex = null;
+        continue;
+      }
 
       final paired = pairIndex;
       pairIndex = null;
@@ -1859,26 +1980,48 @@ class LyricsEngine {
             paired != null &&
             result[paired].time == time &&
             result[paired].translation == null) {
-          result[paired] = LyricLine(
-            time: time,
-            text: result[paired].text,
-            translation: text,
-          );
+          if (text != '//') {
+            result[paired] = LyricLine(
+              time: time,
+              text: result[paired].text,
+              translation: text,
+            );
+          }
           continue;
         }
+        if (matches.length == 1 &&
+            time < maxTime &&
+            firstAtTime.containsKey(time)) {
+          foldingBlock = true;
+        }
+        final blockIdx =
+            foldingBlock && matches.length == 1 ? firstAtTime[time] : null;
+        if (blockIdx != null && result[blockIdx].translation == null) {
+          if (text != '//') {
+            result[blockIdx] = LyricLine(
+              time: time,
+              text: result[blockIdx].text,
+              translation: text,
+            );
+          }
+          continue;
+        }
+        if (time > maxTime) maxTime = time;
         result.add(LyricLine(time: time, text: text));
-        if (matches.length == 1) pairIndex = result.length - 1;
+        final idx = result.length - 1;
+        firstAtTime.putIfAbsent(time, () => idx);
+        if (matches.length == 1) pairIndex = idx;
       }
     }
 
     // List.sort is not stable: lines sharing a time keep their order only
     // if the order is part of the comparison.
-    final order = {for (var i = 0; i < result.length; i++) result[i]: i};
-    result.sort((a, b) {
-      final byTime = a.time.compareTo(b.time);
-      return byTime != 0 ? byTime : order[a]!.compareTo(order[b]!);
+    final indexed = [for (var i = 0; i < result.length; i++) (i, result[i])];
+    indexed.sort((a, b) {
+      final byTime = a.$2.time.compareTo(b.$2.time);
+      return byTime != 0 ? byTime : a.$1.compareTo(b.$1);
     });
-    return result;
+    return [for (final item in indexed) item.$2];
   }
 
   /// Serialises lines back to LRC text (inverse of [parseLrc]).
@@ -1925,42 +2068,66 @@ class LyricsEngine {
       try {
         final body =
             await _httpGet(url, headers: {'User-Agent': 'bilibeats/1.0.0'});
-        if (body != null) {
-          final items = jsonDecode(body);
-          if (items is! List) {
-            throw const FormatException('Invalid LRCLIB search');
+        if (body == null) continue;
+        final decoded = jsonDecode(body);
+        if (decoded is! List) {
+          _recordFailure();
+          continue;
+        }
+        for (final item in decoded.whereType<Map>()) {
+          final trackName =
+              item['trackName'] is String ? item['trackName'] as String : '';
+          if (!isTitleMatching(trackName, title)) continue;
+          final rawArtist = item['artistName'];
+          final artistName = rawArtist is String ? rawArtist : '';
+          if (artist != null && artist.isNotEmpty) {
+            if (!_samePerformers(artist, artistName)) continue;
           }
-          for (final item in items.whereType<Map>()) {
-            final trackName = '${item['trackName'] ?? ''}';
-            if (!isTitleMatching(trackName, title)) continue;
-            final artistName = '${item['artistName'] ?? ''}';
-            if (artist != null && artist.isNotEmpty) {
-              if (!_samePerformers(artist, artistName)) continue;
-            }
-            final rawLrc =
-                (item['syncedLyrics'] ?? item['plainLyrics'] ?? '') as String;
-            final lines = parseLrc(rawLrc);
+          final synced = item['syncedLyrics'] is String
+              ? (item['syncedLyrics'] as String).trim()
+              : '';
+          final plain = item['plainLyrics'] is String
+              ? (item['plainLyrics'] as String).trim()
+              : '';
+          final resolvedArtist = artistName.isNotEmpty ? artistName : artist;
+          if (synced.isNotEmpty) {
+            final lines = parseLrc(synced);
             if (lines.isNotEmpty) {
               return Lyrics(
                 source: 'lrclib',
                 title: trackName.isNotEmpty ? trackName : title,
-                artist: artistName.isEmpty ? artist : artistName,
+                artist: resolvedArtist,
                 lines: lines,
               );
-            } else if (rawLrc.isNotEmpty) {
-              // Plain lyrics fallback as single block
+            }
+          }
+          final fallback = plain.isNotEmpty ? plain : synced;
+          if (fallback.isNotEmpty) {
+            final lines = parseLrc(fallback);
+            if (lines.isNotEmpty) {
               return Lyrics(
                 source: 'lrclib',
                 title: trackName.isNotEmpty ? trackName : title,
-                artist: artistName.isEmpty ? artist : artistName,
-                lines: plainLines(rawLrc),
+                artist: resolvedArtist,
+                lines: lines,
+              );
+            }
+            final cleaned = plainLines(fallback)
+                .where((l) => !_lrcMetaLine.hasMatch(l.text))
+                .toList();
+            if (cleaned.isNotEmpty) {
+              return Lyrics(
+                source: 'lrclib',
+                title: trackName.isNotEmpty ? trackName : title,
+                artist: resolvedArtist,
+                lines: cleaned,
               );
             }
           }
         }
       } catch (e) {
         debugPrint('LRCLIB fetch error: $e');
-        _httpFailures++;
+        _recordFailure();
       }
     }
     return null;
@@ -1990,7 +2157,8 @@ class LyricsEngine {
           (Map, List<LyricLine>)? queryArtistMatch;
           (Map, List<LyricLine>)? echoMatch;
           for (final song in songs) {
-            final songName = (song['name'] ?? '') as String;
+            final songName =
+                song['name'] is String ? song['name'] as String : '';
             if (!matchesSongQuery(songName, query)) continue;
             final artists = _cataloguePerformers(song);
             if (translate != null &&
@@ -2024,9 +2192,15 @@ class LyricsEngine {
                 continue;
               }
               bestMatch ??= (song, lines);
+              final performers = song['artists'] is List
+                  ? [
+                      for (final a
+                          in (song['artists'] as List).whereType<Map>())
+                        if (a['name'] is String) a['name'] as String,
+                    ]
+                  : const <String>[];
               if (queryNorm.isNotEmpty &&
-                  artists.isNotEmpty &&
-                  queryNorm.contains(_normalize(artists))) {
+                  _performerKeys(performers).any(queryNorm.contains)) {
                 queryArtistMatch = (song, lines);
                 break;
               }
@@ -2035,7 +2209,9 @@ class LyricsEngine {
           final chosen = queryArtistMatch ?? bestMatch ?? echoMatch;
           if (chosen != null) {
             final (chosenSong, lines) = chosen;
-            final songName = (chosenSong['name'] ?? '') as String;
+            final songName = chosenSong['name'] is String
+                ? chosenSong['name'] as String
+                : '';
             final artists = _cataloguePerformers(chosenSong);
             return Lyrics(
               source: 'netease',
@@ -2047,7 +2223,7 @@ class LyricsEngine {
         }
       } catch (e) {
         debugPrint('NetEase lyrics fetch error: $e');
-        _httpFailures++;
+        _recordFailure();
       }
     }
 
@@ -2063,7 +2239,11 @@ class LyricsEngine {
   /// LRC when the text carries timestamps, plain lines otherwise.
   static List<LyricLine> parseAny(String text) {
     final timed = parseLrc(text);
-    return timed.isNotEmpty ? timed : plainLines(text);
+    if (timed.isNotEmpty) return timed;
+    return [
+      for (final line in plainLines(text))
+        if (!_lrcMetaLine.hasMatch(line.text)) line,
+    ];
   }
 
   static Future<List<LyricLine>> _netEaseLines(Object songId) async {
@@ -2075,16 +2255,21 @@ class LyricsEngine {
     try {
       final json = jsonDecode(body);
       if (json is Map && (json['code'] == null || json['code'] == 200)) {
-        final raw = (json['lrc']?['lyric'] ?? '') as String;
-        final timed = parseLrc(raw);
-        if (timed.isEmpty) return plainLines(raw);
-        final trans = parseLrc((json['tlyric']?['lyric'] ?? '') as String);
-        return LyricLibrary.withTranslation(timed, trans);
+        final lrcMap = json['lrc'];
+        final tlyricMap = json['tlyric'];
+        final rawLrc = lrcMap is Map && lrcMap['lyric'] is String
+            ? lrcMap['lyric'] as String
+            : '';
+        final rawTrans = tlyricMap is Map && tlyricMap['lyric'] is String
+            ? tlyricMap['lyric'] as String
+            : '';
+        return LyricLibrary.withTranslation(
+            parseAny(rawLrc), parseLrc(rawTrans));
       }
     } catch (e) {
       debugPrint('NetEase lyric response unreadable: $e');
     }
-    _httpFailures++;
+    _recordFailure();
     return const [];
   }
 
@@ -2155,7 +2340,16 @@ class LyricsEngine {
           headers: {'Referer': 'https://music.163.com'},
         );
         if (body == null) return const [];
-        final songs = (jsonDecode(body)['result']?['songs'] as List? ?? [])
+        final json = jsonDecode(body);
+        if (!_isValidNetEaseJson(json)) {
+          _recordFailure();
+          return const [];
+        }
+        final result = json['result'];
+        final rawSongs = result is Map && result['songs'] is List
+            ? result['songs'] as List
+            : const [];
+        final songs = rawSongs
             .whereType<Map>()
             .where((song) => song['id'] is int)
             .take(6)
@@ -2163,13 +2357,15 @@ class LyricsEngine {
         final all = await Future.wait(songs.map((song) async {
           final lines = await _netEaseLines(song['id'] as int)
               .catchError((Object _) => const <LyricLine>[]);
-          final artists = (song['artists'] as List? ?? [])
-              .where((a) => a is Map && a['name'] is String)
-              .map((a) => a['name'] as String)
-              .join(', ');
+          final artists =
+              (song['artists'] is List ? song['artists'] as List : const [])
+                  .whereType<Map>()
+                  .where((a) => a['name'] is String)
+                  .map((a) => a['name'] as String)
+                  .join(', ');
           return Lyrics(
             source: 'netease',
-            title: (song['name'] ?? '') as String,
+            title: song['name'] is String ? song['name'] as String : '',
             artist: artists,
             lines: lines,
           );
@@ -2180,6 +2376,7 @@ class LyricsEngine {
         ];
       } catch (e) {
         debugPrint('NetEase candidate search error: $e');
+        _recordFailure();
         return const [];
       }
     }
@@ -2191,16 +2388,32 @@ class LyricsEngine {
           headers: {'User-Agent': 'bilibeats/1.0.0'},
         );
         if (body == null) return const [];
+        final decoded = jsonDecode(body);
+        if (decoded is! List) {
+          _recordFailure();
+          return const [];
+        }
         final out = <Lyrics>[];
-        for (final item in (jsonDecode(body) as List? ?? []).whereType<Map>()) {
-          final raw =
-              (item['syncedLyrics'] ?? item['plainLyrics'] ?? '') as String;
-          final lines = parseAny(raw);
+        for (final item in decoded.whereType<Map>()) {
+          final synced = item['syncedLyrics'] is String
+              ? (item['syncedLyrics'] as String).trim()
+              : '';
+          final plain = item['plainLyrics'] is String
+              ? (item['plainLyrics'] as String).trim()
+              : '';
+          final timed =
+              synced.isNotEmpty ? parseLrc(synced) : const <LyricLine>[];
+          final lines = timed.isNotEmpty
+              ? timed
+              : parseAny(plain.isNotEmpty ? plain : synced);
           if (lines.isEmpty) continue;
           out.add(Lyrics(
             source: 'lrclib',
-            title: (item['trackName'] ?? '') as String,
-            artist: (item['artistName'] ?? '') as String,
+            title:
+                item['trackName'] is String ? item['trackName'] as String : '',
+            artist: item['artistName'] is String
+                ? item['artistName'] as String
+                : '',
             lines: lines,
           ));
           if (out.length == 6) break;
@@ -2208,6 +2421,7 @@ class LyricsEngine {
         return out;
       } catch (e) {
         debugPrint('LRCLIB candidate search error: $e');
+        _recordFailure();
         return const [];
       }
     }
@@ -2362,6 +2576,40 @@ class LyricsEngine {
     String? song,
     String? artist,
     int durationSeconds = 0,
+  }) =>
+      _autoFetchLyrics(
+        rawTitle,
+        song: song,
+        artist: artist,
+        durationSeconds: durationSeconds,
+      );
+
+  /// Like [autoFetchLyrics], also reporting whether every provider query
+  /// initiated by this call completed without a transport/HTTP/schema failure.
+  static Future<({Lyrics lyrics, bool complete})> autoFetchLyricsChecked(
+    String rawTitle, {
+    String? song,
+    String? artist,
+    int durationSeconds = 0,
+  }) async {
+    final flag = _FailureFlag();
+    final lyrics = await runZoned(
+      () => _autoFetchLyrics(
+        rawTitle,
+        song: song,
+        artist: artist,
+        durationSeconds: durationSeconds,
+      ),
+      zoneValues: {_failureZoneKey: flag},
+    );
+    return (lyrics: lyrics, complete: !flag.failed);
+  }
+
+  static Future<Lyrics> _autoFetchLyrics(
+    String rawTitle, {
+    String? song,
+    String? artist,
+    int durationSeconds = 0,
   }) async {
     final cleaned = cleanTitle(rawTitle);
     final title = song ?? cleaned['songTitle']!;
@@ -2375,6 +2623,7 @@ class LyricsEngine {
             artist: singer, durationSeconds: durationSeconds);
       } catch (e) {
         debugPrint('$source lyrics error: $e');
+        _recordFailure();
         return null;
       }
     }
@@ -2406,6 +2655,7 @@ class LyricsEngine {
         if (lyrics != null && lyrics.lines.isNotEmpty) return lyrics;
       } catch (e) {
         debugPrint('Lyrics source error: $e');
+        _recordFailure();
       }
     }
 

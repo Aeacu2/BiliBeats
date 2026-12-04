@@ -57,6 +57,14 @@ class SongTile extends StatelessWidget {
     this.detail,
   });
 
+  static Track _resolve(LibraryController library, Track track) {
+    if (!library.isDownloaded(track.id)) return track;
+    for (final copy in library.downloaded) {
+      if (copy.id == track.id) return copy;
+    }
+    return track;
+  }
+
   @override
   Widget build(BuildContext context) {
     final services = AppServices.instance;
@@ -69,7 +77,11 @@ class SongTile extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           onLongPress: showActions
-              ? () => TrackSheet.show(context, track, queue: queue)
+              ? () => TrackSheet.show(
+                    context,
+                    _resolve(services.library, track),
+                    queue: queue,
+                  )
               : null,
           borderRadius: BorderRadius.circular(AppRadius.md),
           child: SizedBox(
@@ -79,35 +91,51 @@ class SongTile extends StatelessWidget {
               child: Row(
                 children: [
                   if (leading != null) ...[leading!, const SizedBox(width: 12)],
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(AppRadius.sm - 2),
-                    child: CachedCoverImage(
-                      url: track.coverUrl,
-                      width: artSize,
-                      height: artSize,
+                  _Selected(
+                    listenables: [services.library],
+                    select: () => _resolve(services.library, track).coverUrl,
+                    builder: (context, coverUrl) => ClipRRect(
+                      borderRadius: BorderRadius.circular(AppRadius.sm - 2),
+                      child: CachedCoverImage(
+                        url: coverUrl,
+                        width: artSize,
+                        height: artSize,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 14),
                   Expanded(
                     child: _Selected(
                       listenables: [handler.nowPlaying, services.library],
-                      select: () => (
-                        current: handler.nowPlaying.value?.id == track.id,
-                        downloaded: services.library.isDownloaded(track.id),
-                        artist: LibraryController.artistOf(track),
-                      ),
+                      select: () {
+                        final resolved = _resolve(services.library, track);
+                        return (
+                          current: handler.nowPlaying.value?.id == resolved.id,
+                          downloaded:
+                              services.library.isDownloaded(resolved.id),
+                          title: resolved.title,
+                          artist: LibraryController.artistOf(resolved),
+                          duration: resolved.duration,
+                        );
+                      },
                       builder: (context, state) {
-                        final (:current, :downloaded, :artist) = state;
+                        final (
+                          :current,
+                          :downloaded,
+                          :title,
+                          :artist,
+                          :duration,
+                        ) = state;
                         final second = detail ??
-                            (!downloaded && track.duration > 0
-                                ? '$artist · ${formatDuration(Duration(seconds: track.duration))}'
+                            (!downloaded && duration > 0
+                                ? '$artist · ${formatDuration(Duration(seconds: duration))}'
                                 : artist);
                         return Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              track.title,
+                              title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: AppTypography.body.copyWith(
@@ -140,7 +168,9 @@ class SongTile extends StatelessWidget {
                       builder: (context, downloaded) => downloaded
                           ? _MoreButton(track: track, queue: queue)
                           : TrackDownloadButton(track: track, size: 22),
-                    ),
+                    )
+                  else
+                    const SizedBox(width: 12),
                 ],
               ),
             ),
@@ -165,7 +195,11 @@ class _MoreButton extends StatelessWidget {
       child: IconButton(
         tooltip: '更多',
         padding: EdgeInsets.zero,
-        onPressed: () => TrackSheet.show(context, track, queue: queue),
+        onPressed: () => TrackSheet.show(
+          context,
+          SongTile._resolve(AppServices.instance.library, track),
+          queue: queue,
+        ),
         icon: const Icon(
           Icons.more_horiz_rounded,
           color: AppColors.textFaint,

@@ -11,7 +11,11 @@ class Prefs {
 
   static Future<Map<String, dynamic>>? _loading;
 
-  static Future<Map<String, dynamic>> _prefs() => _loading ??= _load();
+  static Future<Map<String, dynamic>> _prefs() =>
+      _loading ??= _load().catchError((Object e, StackTrace st) {
+        _loading = null;
+        Error.throwWithStackTrace(e, st);
+      });
 
   static Future<Map<String, dynamic>> _load() async =>
       await StoreFiles.load(_file, _parse) ?? <String, dynamic>{};
@@ -31,6 +35,6 @@ class Prefs {
     } else {
       prefs[key] = value;
     }
-    await StoreFiles.save(_file, prefs);
+    await StoreFiles.save(_file, Map<String, dynamic>.of(prefs));
   }
 }

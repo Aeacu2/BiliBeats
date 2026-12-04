@@ -27,7 +27,8 @@ BLOOM = 31
 
 
 def cutout(size):
-    src = Image.open(SRC).convert('RGB')
+    with Image.open(SRC) as im:
+        src = im.convert('RGB')
     x0, y0, x1, y1 = GLYPH_BOX
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     half = max(x1 - x0, y1 - y0) / 2 + BLOOM
@@ -70,7 +71,8 @@ def icon(size):
     inside a square" this margin is tuned against. The note and its glow are
     untouched.
     """
-    src = Image.open(SRC).convert('RGB')
+    with Image.open(SRC) as im:
+        src = im.convert('RGB')
     x0, y0, x1, y1 = TILE_BOX
     m = TILE_MARGIN
     return src.crop((x0 - m, y0 - m, x1 + m, y1 + m)).resize(
@@ -85,7 +87,8 @@ def main():
     print('assets/logo.png')
 
     def write(path, mode):
-        size = Image.open(path).size[0]
+        with Image.open(path) as existing:
+            size = existing.size[0]
         im = icon(size)
         # iOS rejects alpha in app icons and renders it black on device.
         im.convert(mode).save(path)
@@ -105,8 +108,10 @@ def main():
         write(path, mode)
 
     # Android's round variant is masked to a circle by us, not by the launcher.
-    for path in glob.glob('android/app/src/main/res/mipmap-*/ic_launcher_round.png'):
-        size = Image.open(path).size[0]
+    rounds = glob.glob('android/app/src/main/res/mipmap-*/ic_launcher_round.png')
+    for path in rounds:
+        with Image.open(path) as existing:
+            size = existing.size[0]
         im = icon(size).convert('RGBA')
         mask = Image.new('L', (size * 4, size * 4), 0)
         ImageDraw.Draw(mask).ellipse([0, 0, size * 4 - 1, size * 4 - 1], fill=255)
@@ -114,7 +119,7 @@ def main():
         out.paste(im, (0, 0), mask.resize((size, size), Image.LANCZOS))
         out.save(path)
 
-    print('regenerated', len(targets) + 5, 'icons')
+    print('regenerated', len(targets) + len(rounds), 'icons')
 
 
 if __name__ == '__main__':

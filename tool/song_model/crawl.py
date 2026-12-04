@@ -3,7 +3,8 @@
 Resumable: every finished video is appended to crawl.jsonl; searches are cached in
 crawl_search.json. Usage: python3 crawl.py [max_videos]
 """
-import hashlib, http.cookiejar, json, os, random, re, sys, time, urllib.parse, urllib.request
+import hashlib, http.cookiejar, json, os, random, re, sys, tempfile, threading, time, urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, 'crawl.jsonl')
@@ -19,6 +20,7 @@ opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 opener.addheaders = [('User-Agent', UA), ('Referer', 'https://www.bilibili.com/')]
 _keys = None
 pause = 0.35
+_lock = threading.RLock()
 
 
 class Refused(Exception):
@@ -32,7 +34,9 @@ def get(url, params=None, signed=False, tries=4):
         if signed:
             p = sign(p)
         full = url + ('?' + urllib.parse.urlencode(p) if p else '')
-        time.sleep(pause + random.random() * 0.4)
+        with _lock:
+            delay = pause
+        time.sleep(delay + random.random() * 0.4)
         try:
             with opener.open(full, timeout=20) as r:
                 j = json.loads(r.read().decode('utf-8', 'replace'))
@@ -46,7 +50,8 @@ def get(url, params=None, signed=False, tries=4):
         data = j.get('data')
         if code in (-352, -412, -509, -799) or (isinstance(data, dict) and data.get('v_voucher')):
             wait = 20 * (n + 1) if tries > 1 else 1
-            pause = min(pause * 1.3, 3.0)
+            with _lock:
+                pause = min(pause * 1.3, 3.0)
             print(f'  ! refused {code} on {url.split("/")[-1]}, sleep {wait}s', flush=True)
             time.sleep(wait)
             warm()
@@ -57,30 +62,44 @@ def get(url, params=None, signed=False, tries=4):
 
 def warm():
     global _keys
-    _keys = None
-    jar.clear()
-    try:
-        opener.open('https://www.bilibili.com/', timeout=20).read(1000)
-    except Exception:
-        pass
-    try:
-        j = json.loads(opener.open('https://api.bilibili.com/x/frontend/finger/spi', timeout=20).read())
-        for k, name in (('b_3', 'buvid3'), ('b_4', 'buvid4')):
-            jar.set_cookie(http.cookiejar.Cookie(
-                0, name, j['data'][k], None, False, '.bilibili.com', True, True, '/', True,
-                False, None, False, None, None, {}))
-    except Exception:
-        pass
+    with _lock:
+        _keys = None
+        jar.clear()
+        try:
+            with opener.open('https://www.bilibili.com/', timeout=20) as r:
+                r.read(1000)
+        except Exception:
+            pass
+        try:
+            with opener.open('https://api.bilibili.com/x/frontend/finger/spi', timeout=20) as r:
+                j = json.loads(r.read().decode('utf-8', 'replace'))
+            data = j.get('data') or {}
+            for k, name in (('b_3', 'buvid3'), ('b_4', 'buvid4')):
+                val = data.get(k)
+                if val:
+                    jar.set_cookie(http.cookiejar.Cookie(
+                        0, name, val, None, False, '.bilibili.com', True, True, '/', True,
+                        False, None, False, None, None, {}))
+        except Exception:
+            pass
 
 
 def keys():
     global _keys
-    if _keys is None:
-        j = json.loads(opener.open('https://api.bilibili.com/x/web-interface/nav', timeout=20).read())
-        w = j['data']['wbi_img']
-        raw = w['img_url'].rsplit('/', 1)[1].split('.')[0] + w['sub_url'].rsplit('/', 1)[1].split('.')[0]
-        _keys = ''.join(raw[i] for i in TAB)[:32]
-    return _keys
+    with _lock:
+        if _keys is None:
+            try:
+                with opener.open('https://api.bilibili.com/x/web-interface/nav', timeout=20) as r:
+                    j = json.loads(r.read().decode('utf-8', 'replace'))
+                w = (j.get('data') or {}).get('wbi_img') or {}
+                img_url = w.get('img_url') or ''
+                sub_url = w.get('sub_url') or ''
+                raw = img_url.rsplit('/', 1)[-1].split('.')[0] + sub_url.rsplit('/', 1)[-1].split('.')[0]
+                if len(raw) >= 64:
+                    _keys = ''.join(raw[i] for i in TAB)[:32]
+            except Exception as e:
+                print(f'  ! nav failed: {type(e).__name__} {e}', flush=True)
+        return _keys or ''
 
 
 def sign(p):
@@ -136,15 +155,39 @@ def music(v):
     return {'t': t, 'a': [a.strip() for a in re.split(r'[,，/／、]', d.get('origin_artist') or '') if a.strip()]}
 
 
+def _write_json_atomic(path, data):
+    parent = os.path.dirname(path) or '.'
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            'w', dir=parent, prefix='.tmp_', suffix='.json', delete=False, encoding='utf-8'
+        ) as tf:
+            tmp_path = tf.name
+            json.dump(data, tf, ensure_ascii=False)
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
 def main():
     limit = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
-    queries = json.load(open(os.path.join(HERE, 'queries.json')))
-    cache = json.load(open(SEARCH)) if os.path.exists(SEARCH) else {}
+    with open(os.path.join(HERE, 'queries.json'), encoding='utf-8') as qf:
+        queries = json.load(qf)
+    if os.path.exists(SEARCH):
+        with open(SEARCH, encoding='utf-8') as sf:
+            cache = json.load(sf)
+    else:
+        cache = {}
     done = {}
     if os.path.exists(OUT):
-        for line in open(OUT):
-            r = json.loads(line)
-            done[r['bvid']] = r
+        with open(OUT, encoding='utf-8') as rf:
+            for line in rf:
+                r = json.loads(line)
+                done[r['bvid']] = r
     warm()
     for q in queries:
         if q in cache:
@@ -155,7 +198,7 @@ def main():
             print('search refused, stopping searches', flush=True)
             break
         print(f'search {q}: {len(cache[q])}', flush=True)
-        json.dump(cache, open(SEARCH, 'w'), ensure_ascii=False)
+        _write_json_atomic(SEARCH, cache)
     # round-robin over queries so every query contributes before any is exhausted
     order, seen = [], set(done)
     rank = 0
@@ -174,29 +217,29 @@ def main():
             break
     order = order[:max(0, limit - len(done))]
     print(f'{len(done)} done, {len(order)} to fetch', flush=True)
-    from concurrent.futures import ThreadPoolExecutor
-    import threading
     lock, stop = threading.Lock(), threading.Event()
     count = [0]
-    f = open(OUT, 'a')
 
-    def work(v):
-        if stop.is_set():
-            return
-        try:
-            v['music'] = music(v)
-        except Refused:
-            stop.set(); print('refused for good; stop', flush=True); return
-        except Exception as e:
-            print('  ! skip', v['bvid'], type(e).__name__, e, flush=True); return
-        with lock:
-            f.write(json.dumps(v, ensure_ascii=False) + '\n'); f.flush()
-            count[0] += 1
-            if count[0] % 25 == 0:
-                print(f'{count[0]}/{len(order)} pause={pause:.2f}', flush=True)
+    with open(OUT, 'a', encoding='utf-8') as f:
+        def work(v):
+            if stop.is_set():
+                return
+            try:
+                v['music'] = music(v)
+            except Refused:
+                stop.set(); print('refused for good; stop', flush=True); return
+            except Exception as e:
+                print('  ! skip', v['bvid'], type(e).__name__, e, flush=True); return
+            with lock:
+                f.write(json.dumps(v, ensure_ascii=False) + '\n'); f.flush()
+                count[0] += 1
+                if count[0] % 25 == 0:
+                    with _lock:
+                        p = pause
+                    print(f'{count[0]}/{len(order)} pause={p:.2f}', flush=True)
 
-    with ThreadPoolExecutor(3) as ex:
-        list(ex.map(work, order))
+        with ThreadPoolExecutor(3) as ex:
+            list(ex.map(work, order))
     print('finished', flush=True)
 
 

@@ -49,6 +49,7 @@ class LyricsController {
   BiliAccount? _account;
 
   void _accountChanged() {
+    if (_disposed) return;
     final account = BiliAccountStore.current.value;
     if (identical(account, _account)) return;
     _account = account;
@@ -67,6 +68,7 @@ class LyricsController {
   final ValueNotifier<LyricsState> state = ValueNotifier(LyricsState.empty);
 
   int _generation = 0;
+  bool _disposed = false;
   String? _trackId;
   String? _nameKey;
 
@@ -76,6 +78,8 @@ class LyricsController {
   final Set<String> _rematches = {};
 
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     _rematches.clear();
     BiliAccountStore.changes.removeListener(_accountChanged);
     ++_generation;
@@ -128,7 +132,7 @@ class LyricsController {
   Future<void> choose(Track track, Lyrics lyrics) {
     final save = LyricsStore.pin(track.id, lyrics);
     _misses.remove(track.id);
-    if (_isCurrent(track.id)) {
+    if (!_disposed && _isCurrent(track.id)) {
       ++_generation; // an automatic lookup in flight must not land on top
       state.value = LyricsState(
         lyrics.isEmpty ? LyricsStatus.empty : LyricsStatus.ready,
@@ -141,7 +145,7 @@ class LyricsController {
   /// Shifts [track]'s lyrics by [offset] seconds (absolute, not cumulative).
   Future<void> setOffset(Track track, double offset) {
     final current = LyricsStore.peek(track.id) ??
-        (_isCurrent(track.id) ? state.value.lyrics : null);
+        (!_disposed && _isCurrent(track.id) ? state.value.lyrics : null);
     if (current == null || current.isEmpty) return Future.value();
     return choose(track, current.copyWith(offset: offset));
   }
@@ -188,6 +192,7 @@ class LyricsController {
   // ---------------------------------------------------------------------------
 
   void _onTrackChanged() {
+    if (_disposed) return;
     final track = _handler.currentTrack;
 
     if (track == null) {
@@ -308,11 +313,13 @@ class LyricsController {
       {bool renamed = false}) async {
     final revision = LyricsStore.revisionOf(track.id);
     bool owns() =>
+        !_disposed &&
         generation == _generation &&
         _isCurrent(track.id) &&
         LyricsStore.revisionOf(track.id) == revision;
 
     void publish(Lyrics lyrics) {
+      if (_disposed) return;
       state.value = lyrics.isEmpty
           ? LyricsState.empty
           : LyricsState(LyricsStatus.ready, lyrics);

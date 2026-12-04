@@ -1,7 +1,7 @@
 """Labelling batches from the unlabelled titles (data/titles.jsonl.gz), for Haiku.
 python3 mkbatch_titles.py N [--size 110]   -> N new batches in label_haiku/tNNN.task.txt
 python3 mkbatch_titles.py --dev            -> the validation set as batches (to measure the labeller)"""
-import gzip, json, os, random, re, sys
+import argparse, gzip, json, os, random, re
 S = os.path.dirname(os.path.abspath(__file__))
 D, L = S + '/data', S + '/label_haiku'
 os.makedirs(L, exist_ok=True)
@@ -19,23 +19,32 @@ def line(i, r):
 
 def write(name, chunk, state):
     out = f'{L}/{name}.out.jsonl'
-    body = open(S + '/prompt_lean.txt').read().replace('{OUT}', out).replace('{N}', str(len(chunk)))
+    with open(S + '/prompt_lean.txt', encoding='utf-8') as f:
+        prompt = f.read()
+    body = prompt.replace('{OUT}', out).replace('{N}', str(len(chunk)))
     body += '\n=== 数据 ===\n' + '\n'.join(line(k + 1, r) for k, r in enumerate(chunk)) + '\n'
-    open(f'{L}/{name}.task.txt', 'w').write(body)
+    with open(f'{L}/{name}.task.txt', 'w', encoding='utf-8') as f:
+        f.write(body)
     state[name] = [r['bvid'] for r in chunk]
     print(f'{L}/{name}.task.txt', len(chunk))
 
 
 def candidates():
     """Videos that look like music, in a fixed random order; one in ten is anything else, for the negatives."""
-    jl = lambda p: [json.loads(l) for l in open(p) if l.strip()]
-    hold = {r['bvid'] for r in json.load(open(D + '/dev.json'))} | {r['bvid'] for p in ('/test121.jsonl', '/train.jsonl') for r in jl(D + p)}
+    def jl(p):
+        with open(p, encoding='utf-8') as f:
+            return [json.loads(l) for l in f if l.strip()]
+
+    with open(D + '/dev.json', encoding='utf-8') as f:
+        dev_rows = json.load(f)
+    hold = {r['bvid'] for r in dev_rows} | {r['bvid'] for p in ('/test121.jsonl', '/train.jsonl') for r in jl(D + p)}
     music, other, seen = [], [], set()
-    for l in gzip.open(D + '/titles.jsonl.gz', 'rt'):
-        r = json.loads(l)
-        if r['bvid'] in hold or r['bvid'] in seen or not 45 <= r['dur'] <= 900: continue
-        seen.add(r['bvid'])
-        (music if '《' in r['title'] or MUSIC.search(r['title'] + ' ' + ' '.join(r.get('tags') or [])) else other).append(r)
+    with gzip.open(D + '/titles.jsonl.gz', 'rt', encoding='utf-8') as gf:
+        for l in gf:
+            r = json.loads(l)
+            if r['bvid'] in hold or r['bvid'] in seen or not 45 <= r['dur'] <= 900: continue
+            seen.add(r['bvid'])
+            (music if '《' in r['title'] or MUSIC.search(r['title'] + ' ' + ' '.join(r.get('tags') or [])) else other).append(r)
     rng = random.Random(0); rng.shuffle(music); rng.shuffle(other)
     out = []
     while music:
@@ -44,22 +53,38 @@ def candidates():
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('count', nargs='?', type=int)
+    ap.add_argument('--size', type=int, default=110)
+    ap.add_argument('--dev', action='store_true')
+    args = ap.parse_args()
+    if not args.dev and args.count is None:
+        ap.error('count is required unless --dev is given')
+    if args.size <= 0:
+        ap.error('--size must be positive')
+
     state_p = L + '/batches.json'
-    state = json.load(open(state_p)) if os.path.exists(state_p) else {}
-    size = int(sys.argv[sys.argv.index('--size') + 1]) if '--size' in sys.argv else 110
-    if '--dev' in sys.argv:
-        dev = json.load(open(D + '/dev.json'))
+    if os.path.exists(state_p):
+        with open(state_p, encoding='utf-8') as f:
+            state = json.load(f)
+    else:
+        state = {}
+    size = args.size
+    if args.dev:
+        with open(D + '/dev.json', encoding='utf-8') as f:
+            dev = json.load(f)
         half = (len(dev) + 1) // 2
         write('d01', dev[:half], state); write('d02', dev[half:], state)
     else:
         used = {b for v in state.values() for b in v}
         todo = [r for r in candidates() if r['bvid'] not in used]
         n = sum(k.startswith('t') for k in state)
-        for k in range(int(sys.argv[1])):
+        for k in range(args.count):
             chunk, todo = todo[:size], todo[size:]
             if not chunk: break
             write('t%03d' % (n + k + 1), chunk, state)
-    json.dump(state, open(state_p, 'w'))
+    with open(state_p, 'w', encoding='utf-8') as f:
+        json.dump(state, f)
 
 
 if __name__ == '__main__':

@@ -62,8 +62,8 @@ class _ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
             decoration: BoxDecoration(
               borderRadius: widget.borderRadius,
               gradient: LinearGradient(
-                begin: Alignment(-1.0 + 2.0 * t, 0.0),
-                end: Alignment(1.0 + 2.0 * t, 0.0),
+                begin: Alignment(-3.0 + 4.0 * t, 0.0),
+                end: Alignment(-1.0 + 4.0 * t, 0.0),
                 colors: const [
                   Color(0x14FFFFFF),
                   Color(0x30FFFFFF),

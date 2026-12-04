@@ -83,11 +83,11 @@ class AudioDownloadService {
   /// thrown away.
   static void cancel(Track track) {
     final id = track.id.isNotEmpty ? track.id : track.bvid;
-    if (_inFlight.containsKey(id)) _cancelled.add(id);
+    if (id.isNotEmpty && _inFlight.containsKey(id)) _cancelled.add(id);
   }
 
   /// Deduplicates concurrent downloads of the same track.
-  static final Map<String, Future<String>> _inFlight = {};
+  static final Map<String, _InFlightDownload> _inFlight = {};
   static final Map<String, Future<void>> _deleting = {};
 
   static final StreamController<DownloadProgress> _progressController =
@@ -124,21 +124,30 @@ class AudioDownloadService {
   /// Ids come from Bilibili's answers and end up in file names. A real one
   /// is letters, digits and `_`; anything else (a path separator, `..`)
   /// names no download and is never turned into a path.
-  @visibleForTesting
   static bool isSafeKey(String key) => _safeKey.hasMatch(key);
+
+  static String _requireSafeKey(String id) {
+    if (!isSafeKey(id)) {
+      throw ArgumentError.value(id, 'id', 'Track id is not a safe file name');
+    }
+    return id;
+  }
 
   static String _audioPath(String dir, String key) => '$dir/audio_$key.m4a';
 
   /// Where [id]'s audio lives once downloaded. Does not check existence —
   /// callers pair it with [isDownloadedById] or the downloaded library.
-  static Future<String> audioPathForId(String id) async =>
-      _audioPath(await _dir(), id);
+  static Future<String> audioPathForId(String id) async {
+    _requireSafeKey(id);
+    return _audioPath(await _dir(), id);
+  }
 
   /// Where downloaded audio lives.
   static Future<String> audioFolder() => _dir();
 
   /// [audioPathForId] in the [audioFolder] already looked up.
-  static String audioPathIn(String dir, String id) => _audioPath(dir, id);
+  static String audioPathIn(String dir, String id) =>
+      _audioPath(dir, _requireSafeKey(id));
   static String _readyPath(String dir, String key) => '$dir/audio_$key.ready';
   static String _metaPath(String dir, String key) => '$dir/audio_$key.json';
   static String _qualityPath(String dir, String key) =>
@@ -189,15 +198,58 @@ class AudioDownloadService {
     }
   }
 
+  static final Map<String, Future<void>> _metaWriteLocks = {};
+  static int _tmpSeq = 0;
+
   static Future<void> _atomicWriteString(String path, String content) async {
-    final tmp = File('$path.${DateTime.now().microsecondsSinceEpoch}.tmp');
+    final prev = _metaWriteLocks[path];
+    final completer = Completer<void>();
+    _metaWriteLocks[path] = completer.future;
+    try {
+      if (prev != null) {
+        try {
+          await prev;
+        } catch (_) {}
+      }
+      await _writeStringOnce(path, content);
+    } finally {
+      if (identical(_metaWriteLocks[path], completer.future)) {
+        _metaWriteLocks.remove(path);
+      }
+      completer.complete();
+    }
+  }
+
+  static Future<void> _writeStringOnce(String path, String content) async {
+    final tmp =
+        File('$path.${DateTime.now().microsecondsSinceEpoch}.${_tmpSeq++}.tmp');
+    File? backup;
     try {
       await tmp.writeAsString(content, flush: true);
       final target = File(path);
+      // Only Windows needs the target moved aside before a rename; keep a .bak
+      // and restore it on failure rather than deleting first.
       if (Platform.isWindows && await target.exists()) {
-        await target.delete();
+        final bak = File('$path.bak');
+        if (await bak.exists()) await bak.delete();
+        await target.rename(bak.path);
+        backup = bak;
       }
       await tmp.rename(path);
+      if (backup != null) {
+        try {
+          if (await backup.exists()) await backup.delete();
+        } catch (_) {}
+        backup = null;
+      }
+    } catch (_) {
+      if (backup != null && await backup.exists()) {
+        try {
+          final target = File(path);
+          if (!await target.exists()) await backup.rename(path);
+        } catch (_) {}
+      }
+      rethrow;
     } finally {
       await StoreFiles.deleteQuietly(tmp);
     }
@@ -235,8 +287,10 @@ class AudioDownloadService {
   static Future<void> adopt(Track track, File copy) async {
     final dir = await _dir();
     final key = _key(track);
+    final known = await DatabaseService.knownTrackCopy(key);
+    final effective = known != null && known.isNamed ? known : track;
     await copy.rename(_audioPath(dir, key));
-    await saveTrackMetadata(track, force: true);
+    await saveTrackMetadata(effective, force: true);
     await File(_readyPath(dir, key)).create(recursive: true);
     _downloadedMemo[key] = true;
   }
@@ -333,15 +387,16 @@ class AudioDownloadService {
     final previous = _deleting[id];
     final finished = Completer<void>();
     _deleting[id] = finished.future;
-    cancel(track);
     try {
       if (previous != null) await previous;
       // The current writer may already be installing its files. Wait for
       // it to finish, then remove everything it may have written.
-      final download = _inFlight[id];
-      if (download != null) {
+      while (true) {
+        final pending = _inFlight[id];
+        if (pending == null) break;
+        cancel(track);
         try {
-          await download;
+          await pending.future;
         } catch (_) {
           // A failed or cancelled transfer still needs its files removed.
         }
@@ -403,61 +458,113 @@ class AudioDownloadService {
     _downloadedMemo.remove(id);
   }
 
+  static bool _canCoalesce(_InFlightDownload existing,
+      {required bool force, required int? minimumQualityRank}) {
+    final forceOk = !force || existing.force;
+    final rankOk = minimumQualityRank == null ||
+        (existing.minimumQualityRank != null &&
+            existing.minimumQualityRank! >= minimumQualityRank);
+    return forceOk && rankOk;
+  }
+
   /// Ensures [track]'s audio is fully downloaded and returns the local path.
   ///
   /// Idempotent and concurrency-safe: a second call for the same track while a
-  /// download is in flight awaits the same future instead of downloading twice.
+  /// download is in flight awaits the same future unless it requests a forced
+  /// redownload or higher [minimumQualityRank].
   /// If [force] is true, redownloads even if the file is already on disk.
   static Future<String> ensureDownloaded(Track track,
-      {bool force = false, int? minimumQualityRank}) async {
-    String id;
+      {bool force = false, int? minimumQualityRank}) {
+    final String id;
     try {
       id = _key(track);
     } catch (e) {
       debugPrint('ensureDownloaded invalid track: $e');
-      throw Exception('无效曲目id');
+      return Future<String>.error(Exception('无效曲目id'));
     }
-    if (_deleting.containsKey(id)) throw const DownloadCancelled();
+    if (_deleting.containsKey(id)) {
+      return Future<String>.error(const DownloadCancelled());
+    }
     final existing = _inFlight[id];
-    if (existing != null) return existing;
-    // Claim synchronously before any await to prevent parallel .part writes
-    final completer = Completer<String>();
-    _inFlight[id] = completer.future;
-    try {
-      final dir = await _dir();
-      final path = _audioPath(dir, id);
-      final hasDownload = !force && await isDownloadedById(id);
-      await saveTrackMetadata(track);
-      if (hasDownload && !_cancelled.contains(id)) {
-        completer.complete(path);
-        return path;
+    if (existing != null) {
+      if (_canCoalesce(existing,
+          force: force, minimumQualityRank: minimumQualityRank)) {
+        return existing.future;
       }
-      await _settleQuality(dir, id);
-      if (force) {
-        await _discardPart(File('$path.part'), File(_partNotePath(path)));
-      }
-      final String result;
-      try {
-        result = await _downloadPatiently(track, id, dir, path,
-            force: force, minimumQualityRank: minimumQualityRank);
-      } on DownloadCancelled {
-        await _discardPart(File('$path.part'), File(_partNotePath(path)));
-        rethrow;
-      }
-      completer.complete(result);
-      return result;
-    } catch (e, st) {
-      completer.completeError(e, st);
-      // The dedup future may have no listener yet (or anymore): without
-      // this, a failed download reports an unhandled async error even
-      // though every path through here rethrows into a guarded caller.
-      // Existing listeners still receive the error normally.
-      completer.future.ignore();
-      rethrow;
-    } finally {
-      _inFlight.remove(id);
-      _cancelled.remove(id);
+      return _waitAndEnsureDownloaded(track, id,
+          force: force, minimumQualityRank: minimumQualityRank);
     }
+    return _startEnsureDownloaded(track, id,
+        force: force, minimumQualityRank: minimumQualityRank);
+  }
+
+  static Future<String> _waitAndEnsureDownloaded(Track track, String id,
+      {required bool force, required int? minimumQualityRank}) async {
+    while (true) {
+      if (_deleting.containsKey(id)) throw const DownloadCancelled();
+      final existing = _inFlight[id];
+      if (existing == null) {
+        return _startEnsureDownloaded(track, id,
+            force: force, minimumQualityRank: minimumQualityRank);
+      }
+      if (_canCoalesce(existing,
+          force: force, minimumQualityRank: minimumQualityRank)) {
+        return existing.future;
+      }
+      try {
+        await existing.future;
+      } catch (_) {}
+    }
+  }
+
+  static Future<String> _startEnsureDownloaded(Track track, String id,
+      {required bool force, required int? minimumQualityRank}) {
+    // Claim synchronously before any await to prevent parallel .part writes.
+    final completer = Completer<String>();
+    final entry = _InFlightDownload(
+      future: completer.future,
+      force: force,
+      minimumQualityRank: minimumQualityRank,
+    );
+    _inFlight[id] = entry;
+    () async {
+      try {
+        final dir = await _dir();
+        final path = _audioPath(dir, id);
+        final hasDownload = !force && await isDownloadedById(id);
+        await saveTrackMetadata(track);
+        if (hasDownload && !_cancelled.contains(id)) {
+          completer.complete(path);
+          return;
+        }
+        await _settleQuality(dir, id);
+        if (force) {
+          await _discardPart(File('$path.part'), File(_partNotePath(path)));
+        }
+        final String result;
+        try {
+          result = await _downloadPatiently(track, id, dir, path,
+              force: force, minimumQualityRank: minimumQualityRank);
+        } on DownloadCancelled {
+          await _discardPart(File('$path.part'), File(_partNotePath(path)));
+          rethrow;
+        }
+        completer.complete(result);
+      } catch (e, st) {
+        completer.completeError(e, st);
+        // The dedup future may have no listener yet (or anymore): without
+        // this, a failed download reports an unhandled async error even
+        // though every path through here rethrows into a guarded caller.
+        // Existing listeners still receive the error normally.
+        completer.future.ignore();
+      } finally {
+        if (identical(_inFlight[id], entry)) {
+          _inFlight.remove(id);
+        }
+        _cancelled.remove(id);
+      }
+    }();
+    return completer.future;
   }
 
   /// How long to wait before each further attempt at a download that
@@ -489,12 +596,22 @@ class AudioDownloadService {
         return await _download(track, id, dir, path,
             force: force, minimumQualityRank: minimumQualityRank);
       } catch (e) {
-        if (_cancelled.contains(id)) throw const DownloadCancelled();
+        if (e is DownloadCancelled || _cancelled.contains(id)) {
+          await _discardPart(File('$path.part'), File(_partNotePath(path)));
+          throw const DownloadCancelled();
+        }
         if (attempt >= retryDelays.length || !_worthRetrying(e)) rethrow;
         debugPrint('Download of $id failed ($e); '
             'retrying in ${retryDelays[attempt].inSeconds}s');
         _emit(DownloadProgress(id, 0, null, false, null, retrying: true));
-        await _pause(retryDelays[attempt], id);
+        try {
+          await _pause(retryDelays[attempt], id);
+        } on DownloadCancelled {
+          await _discardPart(File('$path.part'), File(_partNotePath(path)));
+          _emit(DownloadProgress(
+              id, 0, null, false, '${const DownloadCancelled()}'));
+          rethrow;
+        }
       }
     }
   }
@@ -541,9 +658,10 @@ class AudioDownloadService {
       }
       url = info?['url'];
       streamInfo = info;
-      if (minimumQualityRank != null &&
+      if (info != null &&
+          minimumQualityRank != null &&
           BilibiliSdk.audioQualityRank(
-                  int.tryParse(info?['qualityId'] ?? '') ?? 0) <
+                  int.tryParse(info['qualityId'] ?? '') ?? 0) <
               minimumQualityRank) {
         throw const VideoUnavailable('所选音质目前不可用，已保留原下载');
       }
@@ -685,8 +803,18 @@ class AudioDownloadService {
       }
       _downloadedMemo[id] = true;
 
-      _emit(DownloadProgress(id, done.received, done.total, true, null));
       await DatabaseService.saveDownloadedTrack(track);
+      final stored = await DatabaseService.downloadedTrack(id);
+      if (stored != null &&
+          (stored.title != track.title ||
+              stored.uploader != track.uploader ||
+              stored.named != track.named ||
+              stored.coverUrl != track.coverUrl ||
+              stored.matcher != track.matcher ||
+              stored.rawUploader != track.rawUploader)) {
+        await saveTrackMetadata(stored, force: true);
+      }
+      _emit(DownloadProgress(id, done.received, done.total, true, null));
       return path;
     } catch (e) {
       // Deliberately keep the .part file: the next attempt resumes it via
@@ -948,4 +1076,16 @@ class AudioDownloadService {
   static void _emit(DownloadProgress p) {
     if (!_progressController.isClosed) _progressController.add(p);
   }
+}
+
+class _InFlightDownload {
+  final Future<String> future;
+  final bool force;
+  final int? minimumQualityRank;
+
+  const _InFlightDownload({
+    required this.future,
+    required this.force,
+    required this.minimumQualityRank,
+  });
 }

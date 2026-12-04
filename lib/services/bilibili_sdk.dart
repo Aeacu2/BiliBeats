@@ -14,7 +14,8 @@ import 'wbi_signer.dart';
 /// result (`[]` = no matches): a throw means "couldn't load", never "missing".
 class BiliApiException implements Exception {
   final String message;
-  const BiliApiException(this.message);
+  final int? code;
+  const BiliApiException(this.message, {this.code});
   @override
   String toString() => 'BiliApiException: $message';
 }
@@ -69,7 +70,12 @@ class BilibiliSdk {
       final code = name.startsWith('#x')
           ? int.tryParse(name.substring(2), radix: 16)
           : int.tryParse(name.substring(1));
-      if (code == null || code <= 0 || code > 0x10FFFF) return m.group(0)!;
+      if (code == null ||
+          code <= 0 ||
+          code > 0x10FFFF ||
+          (code >= 0xD800 && code <= 0xDFFF)) {
+        return m.group(0)!;
+      }
       return String.fromCharCode(code);
     });
   }
@@ -98,6 +104,7 @@ class BilibiliSdk {
       } else {
         final request = await openHttpRequest(
             _httpClient.postUrl(Uri.parse('$_baseUrl$path')), _requestTimeout);
+        request.followRedirects = false;
         request.headers.set('Referer', 'https://www.bilibili.com/');
         request.headers.set('User-Agent', kBiliUserAgent);
         request.headers.set('Cookie', account.cookies);
@@ -114,12 +121,22 @@ class BilibiliSdk {
       }
       final result = body == null ? null : jsonDecode(body);
       if (result is Map && result['code'] == -101) {
-        await BiliAccountStore.expire(account);
+        try {
+          await BiliAccountStore.expire(account);
+        } catch (e) {
+          debugPrint('Failed to persist expired account state: $e');
+        }
       }
       if (result is! Map || result['code'] != 0) {
-        throw BiliApiException(result is Map
-            ? '收藏夹操作失败：${result['message'] ?? result['code']}'
-            : '收藏夹操作失败，请重试');
+        final code = result is Map && result['code'] is int
+            ? result['code'] as int
+            : null;
+        throw BiliApiException(
+          result is Map
+              ? '收藏夹操作失败：${result['message'] ?? result['code']}'
+              : '收藏夹操作失败，请重试',
+          code: code,
+        );
       }
       return result;
     } on BiliApiException {
@@ -131,6 +148,7 @@ class BilibiliSdk {
 
   static Future<String?> _httpGet(String rawUrl, {String? cookies}) async {
     final account = BiliAccountStore.current.value;
+    final accountRevision = BiliAccountStore.revision;
     final body = await _request(rawUrl, cookies: cookies);
     if (body != null &&
         account != null &&
@@ -141,7 +159,11 @@ class BilibiliSdk {
       try {
         final response = jsonDecode(body);
         if (response is Map && response['code'] == -101) {
-          await BiliAccountStore.expire(account);
+          try {
+            await BiliAccountStore.expire(account, ifRevision: accountRevision);
+          } catch (e) {
+            debugPrint('Failed to persist expired account state: $e');
+          }
         }
       } on FormatException catch (_) {
         // A non-JSON response is not evidence that the login expired.
@@ -160,6 +182,8 @@ class BilibiliSdk {
       req.headers.set('Referer', 'https://www.bilibili.com');
       req.headers.set('User-Agent', kBiliUserAgent);
       if (cookies != null && cookies.isNotEmpty) {
+        // Never forward cookies across redirects.
+        req.followRedirects = false;
         req.headers.set('Cookie', cookies);
       }
       final res = await closeHttpRequest(req, _requestTimeout);
@@ -204,7 +228,9 @@ class BilibiliSdk {
   static final RegExp _shareLink = RegExp(
       r'(?:https?://)?(?:www\.)?(?:b23\.tv|bili2233\.cn|acg\.tv)/[^\s]+',
       caseSensitive: false);
-  static final RegExp _anyLink = RegExp(r'https?://[^\s]+');
+  static final RegExp _anyLink =
+      RegExp(r'https?://[^\s]+', caseSensitive: false);
+  static final RegExp _httpPrefix = RegExp(r'^https?://', caseSensitive: false);
   static final RegExp _trailingPunctuation = RegExp(r'[\)\]】」』）.,;!]+$');
 
   /// Resolve Bilibili short links (b23.tv / bili2233.cn / acg.tv) that do not
@@ -215,12 +241,13 @@ class BilibiliSdk {
     final urlMatch = _shareLink.firstMatch(input) ?? _anyLink.firstMatch(input);
     if (urlMatch == null) return null;
     var urlStr = urlMatch.group(0)!;
-    if (!urlStr.startsWith('http')) urlStr = 'https://$urlStr';
+    if (!_httpPrefix.hasMatch(urlStr)) urlStr = 'https://$urlStr';
     // Strip trailing punctuation that is not part of URL
     urlStr = urlStr.replaceAll(_trailingPunctuation, '');
-    if (!urlStr.contains('b23.tv') &&
-        !urlStr.contains('bili2233.cn') &&
-        !urlStr.contains('acg.tv')) {
+    final lowerUrl = urlStr.toLowerCase();
+    if (!lowerUrl.contains('b23.tv') &&
+        !lowerUrl.contains('bili2233.cn') &&
+        !lowerUrl.contains('acg.tv')) {
       return null;
     }
     try {
@@ -307,6 +334,14 @@ class BilibiliSdk {
   /// longer sends zone names, only these ids.
   static const Map<int, String> _renditionZones = {31: '翻唱', 59: '演奏'};
 
+  static const Set<int> _unavailableVideoCodes = {
+    -404,
+    -400,
+    62002,
+    62004,
+    62012,
+  };
+
   // Fetch Video Info by BV or AV ID.
   //
   // Contract: transport/API failure throws [BiliApiException]; an
@@ -318,6 +353,9 @@ class BilibiliSdk {
     if (body == null) {
       throw const BiliApiException('video info request failed');
     }
+    if (isRiskControlled(body)) {
+      throw const BiliApiException('video info refused by risk control');
+    }
     final dynamic json;
     try {
       json = jsonDecode(body);
@@ -326,6 +364,8 @@ class BilibiliSdk {
     }
     try {
       return _tracksOfView(json);
+    } on BiliApiException {
+      rethrow;
     } catch (e) {
       // An answer in a shape this build does not know is a failed lookup,
       // not a crash and not "no such video".
@@ -335,8 +375,12 @@ class BilibiliSdk {
 
   static List<Track> _tracksOfView(dynamic json) {
     if (json is! Map) throw const FormatException('not an object');
-    if (json['code'] == 0 && json['data'] != null) {
+    final code = json['code'];
+    if (code == 0 && json['data'] != null) {
       final data = json['data'];
+      if (data is Map && data['v_voucher'] != null) {
+        throw const BiliApiException('video info refused by risk control');
+      }
       final bvid = data['bvid'] as String;
       final title = data['title'] as String;
       final pic = secureUrl(data['pic'] as String? ?? '');
@@ -363,14 +407,16 @@ class BilibiliSdk {
       return pages.map((p) {
         final cid = p['cid'] as int;
         final pageNo = p['page'] as int;
-        final partTitle = p['part'] as String? ?? title;
+        final partTitle = (p['part'] as String? ?? title).trim();
         final pageDuration = p['duration'] as int? ?? totalDuration;
 
         return Track(
           id: '${bvid}_p$pageNo',
           bvid: bvid,
           cid: cid,
-          title: pages.length > 1 ? '$title - P$pageNo: $partTitle' : title,
+          title: pages.length > 1 && partTitle.isNotEmpty
+              ? '$title - P$pageNo: $partTitle'
+              : title,
           rawTitle: title,
           uploader: uploader,
           coverUrl: pic,
@@ -378,8 +424,13 @@ class BilibiliSdk {
         );
       }).toList();
     }
-
-    return [];
+    if (code is int && _unavailableVideoCodes.contains(code)) {
+      return [];
+    }
+    throw BiliApiException(
+      'video info answered code $code',
+      code: code is int ? code : null,
+    );
   }
 
   static final Map<String, VideoHints> _hintsMemo = {};
@@ -396,7 +447,7 @@ class BilibiliSdk {
 
     final bodies = await Future.wait([
       _viewBody('view', 'bvid', bvid),
-      _httpGet('$_baseUrl/x/web-interface/view/detail/tag?bvid=$bvid'),
+      _viewBody('view/detail/tag', 'bvid', bvid),
     ]);
     final view = _dataOf(bodies[0]);
     final tags = _dataOf(bodies[1]);
@@ -683,17 +734,38 @@ class BilibiliSdk {
 
   static Future<void> addVideoToFavorite(
       BiliAccount account, int folderId, String bvid) async {
-    final view = _dataOf(await _viewBody('view', 'bvid', bvid));
+    await _changeVideoFavorite(account, folderId, bvid, add: true);
+  }
+
+  static Future<void> removeVideoFromFavorite(
+      BiliAccount account, int folderId, String bvid) async {
+    await _changeVideoFavorite(account, folderId, bvid, add: false);
+  }
+
+  static Future<void> _changeVideoFavorite(
+      BiliAccount account, int folderId, String bvid,
+      {required bool add}) async {
+    final body = await _viewBody('view', 'bvid', bvid);
+    final view = _dataOf(body);
     if (view is! Map || view['aid'] is! int) {
-      throw const BiliApiException('无法读取视频信息');
+      int? code;
+      if (body != null) {
+        try {
+          final decoded = jsonDecode(body);
+          if (decoded is Map && decoded['code'] is int) {
+            code = decoded['code'] as int;
+          }
+        } catch (_) {}
+      }
+      throw BiliApiException('无法读取视频信息', code: code);
     }
     await _postFavorite(
         '/x/v3/fav/resource/deal',
         {
           'rid': '${view['aid']}',
           'type': '2',
-          'add_media_ids': '$folderId',
-          'del_media_ids': '',
+          'add_media_ids': add ? '$folderId' : '',
+          'del_media_ids': add ? '' : '$folderId',
         },
         account);
   }
@@ -725,21 +797,49 @@ class BilibiliSdk {
         '$_baseUrl/x/v3/fav/resource/list'
         '?media_id=$folderId&pn=$page&ps=20&platform=web',
         cookies: await _withAccount()));
-    if (data is! Map || data['medias'] is! List) {
+    if (data is! Map) {
       throw const BiliApiException('收藏夹读取失败，请重试');
     }
-    if ((data['medias'] as List).isEmpty && data['has_more'] == true) {
+    final medias = data['medias'];
+    final hasMore = data['has_more'] == true;
+    if (medias == null && !hasMore) {
+      return (tracks: const <Track>[], hasMore: false);
+    }
+    if (medias is! List) {
+      throw const BiliApiException('收藏夹读取失败，请重试');
+    }
+    if (medias.isEmpty && hasMore) {
       throw const BiliApiException('收藏夹返回不完整，请重试');
     }
-    return (tracks: parseFavoritePage(data), hasMore: data['has_more'] == true);
+    return (tracks: parseFavoritePage(data), hasMore: hasMore);
   }
 
   static Future<List<Track>?> favoriteTracks(int folderId, {int? max}) async {
     final out = <Track>[];
+    final seen = <String>{};
+    const maxPages = 250;
+    const maxEmptyPages = 10;
+    var emptyPages = 0;
     try {
       for (var page = 1; max == null || out.length < max; page++) {
+        if (page > maxPages) {
+          throw const BiliApiException('收藏夹页数过多，请重试');
+        }
         final result = await favoritePage(folderId, page);
-        out.addAll(result.tracks);
+        final before = out.length;
+        for (final track in result.tracks) {
+          if (seen.add(track.id)) out.add(track);
+        }
+        if (result.hasMore && out.length == before) {
+          if (result.tracks.isNotEmpty) {
+            throw const BiliApiException('收藏夹分页重复，请重试');
+          }
+          if (++emptyPages >= maxEmptyPages) {
+            throw const BiliApiException('收藏夹连续空页过多，请重试');
+          }
+        } else {
+          emptyPages = 0;
+        }
         if (!result.hasMore) break;
       }
       return max == null ? out : out.take(max).toList();
@@ -1264,9 +1364,7 @@ class BilibiliSdk {
     }
     // Handle Bilibili short share links (b23.tv / bili2233.cn) that hide the BV
     // behind a redirect. The pasted share text is often `【标题】 https://b23.tv/xxx`
-    if (query.contains('b23.tv') ||
-        query.contains('bili2233.cn') ||
-        query.contains('acg.tv')) {
+    if (_shareLink.hasMatch(query)) {
       try {
         final resolved =
             await _resolveShortLink(query).timeout(const Duration(seconds: 6));
@@ -1454,6 +1552,19 @@ class BilibiliSdk {
     if (body == null || isRiskControlled(body)) {
       throw BiliApiException('related to $bvid: no answer');
     }
+    final dynamic json;
+    try {
+      json = jsonDecode(body);
+    } catch (e) {
+      throw BiliApiException('related to $bvid: parse failed: $e');
+    }
+    if (json is! Map || json['code'] != 0) {
+      final code = json is Map ? json['code'] : null;
+      throw BiliApiException(
+        'related to $bvid: answered code $code',
+        code: code is int ? code : null,
+      );
+    }
     return parseRelated(body);
   }
 
@@ -1507,7 +1618,7 @@ class BilibiliSdk {
       final decoded = jsonDecode(body);
       if (decoded is Map) {
         final code = decoded['code'];
-        if (code == -352 || code == 412) return true;
+        if (code == -352 || code == 412 || code == -412) return true;
         final data = decoded['data'];
         return data is Map && data['v_voucher'] != null;
       }

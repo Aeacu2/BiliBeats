@@ -21,9 +21,13 @@ class _DockedPlayerState extends State<DockedPlayer> {
   void _open() {
     FocusManager.instance.primaryFocus?.unfocus();
     final box = _key.currentContext?.findRenderObject() as RenderBox?;
-    final rect = box != null && box.hasSize
-        ? box.localToGlobal(Offset.zero) & box.size
-        : null;
+    Rect? rect;
+    if (box != null && box.attached && box.hasSize) {
+      final raw = box.localToGlobal(Offset.zero) & box.size;
+      final inset = MediaQuery.paddingOf(context).bottom;
+      final deflated = MiniPlayer.cardPadding(inset).deflateRect(raw);
+      rect = deflated.width > 0 && deflated.height > 0 ? deflated : raw;
+    }
     unawaited(NowPlayingPage.open(context, from: rect));
   }
 

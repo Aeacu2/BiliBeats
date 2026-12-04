@@ -86,12 +86,15 @@ class BiliLogin {
 
   static Future<void> logOut() async {
     await BiliAccountStore.logOut();
-    if (canLogInHere) {
-      try {
-        await _channel.invokeMethod<void>('clearCookies');
-      } catch (e) {
-        debugPrint('Clearing login cookies failed: $e');
-      }
+    await _clearCookies();
+  }
+
+  static Future<void> _clearCookies() async {
+    if (!canLogInHere) return;
+    try {
+      await _channel.invokeMethod<void>('clearCookies');
+    } catch (e) {
+      debugPrint('Clearing login cookies failed: $e');
     }
   }
 
@@ -160,6 +163,7 @@ class _LoginPageState extends State<_LoginPage> {
   @override
   void dispose() {
     _poll?.cancel();
+    if (!_done) unawaited(BiliLogin._clearCookies());
     super.dispose();
   }
 
@@ -176,6 +180,9 @@ class _LoginPageState extends State<_LoginPage> {
       final account = await BilibiliSdk.accountFor(session);
       if (account == null || !mounted || _done) return;
       _done = true;
+      _poll?.cancel();
+      await BiliLogin._clearCookies();
+      if (!mounted) return;
       Navigator.of(context).pop(account);
     } finally {
       _checking = false;
@@ -216,7 +223,8 @@ class _QrLoginState extends State<_QrLogin> {
   QrLoginState _state = QrLoginState.waiting;
   bool _failed = false;
   Timer? _poll;
-  bool _polling = false;
+  int _renewGen = 0;
+  int? _inFlightGen;
 
   @override
   void initState() {
@@ -231,7 +239,9 @@ class _QrLoginState extends State<_QrLogin> {
   }
 
   Future<void> _renew() async {
+    final gen = ++_renewGen;
     _poll?.cancel();
+    _poll = null;
     setState(() {
       _url = null;
       _key = null;
@@ -239,7 +249,7 @@ class _QrLoginState extends State<_QrLogin> {
       _state = QrLoginState.waiting;
     });
     final started = await BilibiliSdk.qrLoginStart();
-    if (!mounted) return;
+    if (!mounted || gen != _renewGen) return;
     if (started == null) {
       setState(() => _failed = true);
       return;
@@ -250,23 +260,34 @@ class _QrLoginState extends State<_QrLogin> {
     });
     if (widget.here) {
       final opened = await BiliLogin._openInBilibili(started.url);
-      if (!mounted) return;
+      if (!mounted || gen != _renewGen) return;
       if (!opened) {
         Navigator.of(context).pop(_QrLogin.noApp);
         return;
       }
     }
-    _poll =
-        Timer.periodic(const Duration(seconds: 2), (_) => unawaited(_check()));
+    _poll = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => unawaited(_check(gen)),
+    );
   }
 
-  Future<void> _check() async {
+  Future<void> _check(int gen) async {
+    if (!mounted) {
+      _poll?.cancel();
+      return;
+    }
+    if (gen != _renewGen) return;
     final key = _key;
-    if (key == null || _polling) return;
-    _polling = true;
+    if (key == null || _inFlightGen == gen) return;
+    _inFlightGen = gen;
     try {
       final answer = await BilibiliSdk.qrLoginPoll(key);
-      if (answer == null || !mounted) return;
+      if (!mounted) {
+        _poll?.cancel();
+        return;
+      }
+      if (gen != _renewGen || answer == null) return;
       if (answer.state == QrLoginState.failed) {
         _poll?.cancel();
         setState(() => _failed = true);
@@ -275,7 +296,11 @@ class _QrLoginState extends State<_QrLogin> {
       if (answer.state == QrLoginState.done) {
         _poll?.cancel();
         final account = await BilibiliSdk.accountFor(answer.cookies!);
-        if (!mounted) return;
+        if (!mounted) {
+          _poll?.cancel();
+          return;
+        }
+        if (gen != _renewGen) return;
         if (account == null) {
           setState(() => _failed = true);
           return;
@@ -286,7 +311,7 @@ class _QrLoginState extends State<_QrLogin> {
       if (answer.state == QrLoginState.expired) _poll?.cancel();
       setState(() => _state = answer.state);
     } finally {
-      _polling = false;
+      if (_inFlightGen == gen) _inFlightGen = null;
     }
   }
 

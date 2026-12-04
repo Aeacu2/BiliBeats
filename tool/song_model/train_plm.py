@@ -21,8 +21,14 @@ args = ap.parse_args()
 random.seed(args.seed); torch.manual_seed(args.seed)
 dev = os.environ.get('DEV') or ('mps' if torch.backends.mps.is_available() else 'cpu')
 find = tagger.find
-tagger.load_lexicon(json.load(open(find('lexicon.json'))))
-jl = lambda p: json.load(open(find(p))) if p.endswith('.json') else [json.loads(l) for l in open(find(p)) if l.strip()]
+def jl(p):
+    with open(find(p), encoding='utf-8') as f:
+        return json.load(f) if p.endswith('.json') else [json.loads(l) for l in f if l.strip()]
+
+
+with open(find('lexicon.json'), encoding='utf-8') as f:
+    _lex_all = json.load(f)
+tagger.load_lexicon(_lex_all)
 hold = {r['bvid'] for p in ('dev.json', 'test121.jsonl') + (() if args.use_hold else ('hold.json',)) for r in jl(p)}
 train_rows = [r for r in jl(args.train) if r['bvid'] not in hold]
 if args.extra: train_rows += [r for r in jl(args.extra) if r['bvid'] not in hold]
@@ -45,7 +51,7 @@ for r in train_rows:
 singers = sorted(s for s in singers if 2 <= len(s) <= 20)
 songs = sorted(s for s in songs if 1 <= len(s) <= 24)
 _nick = {r['up'] for r in train_rows if 2 <= len(r['up']) <= 10 and not re.search(r'[\d_\-]|音乐|官方|频道|工作室|卫视|娱乐|影视|综艺|MV|Live|live', r['up'])}
-_lex = [n for n in json.load(open(find('lexicon.json'))) if 2 <= len(n) <= 12]
+_lex = [n for n in _lex_all if 2 <= len(n) <= 12]
 singers = singers + random.sample(_lex, min(len(_lex), 6000)) + sorted(_nick)
 
 def swap(r):
@@ -58,9 +64,8 @@ def swap(r):
         if random.random() < 0.5: subs[n] = random.choice(singers)
     if len(lab['song']) >= 2 and random.random() < 0.4: subs[lab['song']] = random.choice(songs)
     if not subs: return r
-    def rep(s):
-        for a, b in subs.items(): s = s.replace(a, b)
-        return s
+    pat = re.compile('|'.join(re.escape(k) for k in sorted(subs, key=len, reverse=True)))
+    rep = lambda s: pat.sub(lambda m: subs[m.group(0)], s)
     r['title'] = rep(r['title']); r['tags'] = [rep(t) for t in r.get('tags') or []]
     if r.get('music'):
         r['music']['t'] = rep(r['music']['t']); r['music']['a'] = [rep(a) for a in r['music'].get('a') or []]
@@ -114,4 +119,8 @@ for ep in range(args.epochs):
     if ep % 3 == 2 or ep == args.epochs - 1:
         print(f'ep {ep+1} loss {tot/steps_per:.3f} span labels incomplete {incomplete}/{len(items)} '
               f'eval {evaluate(eval_rows)} dev {evaluate(dev_rows)} zs {evaluate(zs_rows)} {time.time()-t0:.0f}s', flush=True)
-torch.save({'state': model.state_dict(), 'plm': args.plm, 'args': vars(args)}, find(args.save))
+save_path = find(args.save)
+save_dir = os.path.dirname(save_path)
+if save_dir:
+    os.makedirs(save_dir, exist_ok=True)
+torch.save({'state': model.state_dict(), 'plm': args.plm, 'args': vars(args)}, save_path)

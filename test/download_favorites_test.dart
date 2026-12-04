@@ -90,5 +90,17 @@ void main() {
     expect(posts.last['rid'], '777');
     expect(posts.last['add_media_ids'], '123');
     expect(posts.last['csrf'], 'csrf');
+
+    await DatabaseService.removeDownloadedTrack(first);
+    await expectLater(DownloadFavorites.removeVideo(account, first.bvid),
+        throwsA(isA<BiliApiException>()));
+    expect(posts, hasLength(2));
+
+    await DatabaseService.removeDownloadedTrack(second);
+    await DownloadFavorites.removeVideo(account, second.bvid);
+    expect(posts, hasLength(3));
+    expect(posts.last['add_media_ids'], '');
+    expect(posts.last['del_media_ids'], '123');
+    expect(posts.last['rid'], '777');
   });
 }

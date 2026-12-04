@@ -41,6 +41,10 @@ void main() {
   test('an unreadable import queue is preserved before it is replaced',
       () async {
     final path = await StoreFiles.pathOf('bilibeat_import.json');
+    addTearDown(() async {
+      final unreadable = File('$path.unreadable');
+      if (await unreadable.exists()) await unreadable.delete();
+    });
     final file = File(path);
     const damaged = '{"unfinished":';
     await file.writeAsString(damaged);
@@ -161,6 +165,43 @@ void main() {
     expect(snapshot.tracks, isNot(contains(local)));
     expect(
         snapshot.playlists.map((p) => p.name), isNot(contains(playlist.name)));
+  });
+
+  test('unsafe track ids and non-string covers are rejected on decode', () {
+    final safe = song('Safe');
+    final body = base64Url.encode(gzip.encode(utf8.encode(jsonEncode({
+      't': [
+        {...safe.toMap(), 'id': '../../prefs'},
+        {...safe.toMap(), 'coverUrl': 12345},
+        {...safe.toMap(), 'id': 'a/b'},
+      ],
+      'p': [
+        {
+          'n': '混杂',
+          'i': [0, 1, 1, 2],
+        },
+      ],
+    }))));
+    final seal = sha256.convert(ascii.encode(body)).toString().substring(0, 8);
+    final back =
+        LibraryTransfer.decode('${LibraryTransfer.prefix}$body.$seal')!;
+    expect(back.tracks.map((t) => t.id), [safe.id]);
+    expect(back.tracks.single.coverUrl, isEmpty);
+    expect(back.playlists.single.tracks.map((t) => t.id), [safe.id]);
+
+    final onlyUnsafe = base64Url.encode(gzip.encode(utf8.encode(jsonEncode({
+      't': [
+        {...safe.toMap(), 'id': '../../prefs'},
+      ],
+      'p': const <Object>[],
+    }))));
+    final unsafeSeal =
+        sha256.convert(ascii.encode(onlyUnsafe)).toString().substring(0, 8);
+    expect(
+      LibraryTransfer.decode(
+          '${LibraryTransfer.prefix}$onlyUnsafe.$unsafeSeal'),
+      isNull,
+    );
   });
 
   test('text that is not a library is not one', () {
@@ -381,5 +422,58 @@ void main() {
     await ImportDownloadQueue.continueDownloads();
     await until(() => ImportDownloadQueue.status.value.pending == 0);
     expect(calls, 2);
+  });
+
+  test(
+      'per-item queue errors skip only the bad item and downloaded tracks '
+      'leave failedTracks', () async {
+    await ImportDownloadQueue.cancelAll();
+    ImportDownloadQueue.resetForTest();
+    final already = song('AlreadyDone');
+    final valid = song('StillPending');
+    await DatabaseService.saveDownloadedTrack(already);
+
+    final path = await StoreFiles.pathOf('bilibeat_import.json');
+    addTearDown(() async {
+      final unreadable = File('$path.unreadable');
+      if (await unreadable.exists()) await unreadable.delete();
+    });
+    await File(path).writeAsString(jsonEncode({
+      'schema_version': StoreFiles.schemaVersion,
+      'data': {
+        'paused': true,
+        'completed': -5,
+        'items': [
+          {
+            'track': {'bad': true},
+            'attempts': 0,
+          },
+          {
+            'track': already.toMap(),
+            'attempts': 2,
+          },
+          {
+            'track': valid.toMap(),
+            'attempts': -3,
+          },
+        ],
+      },
+    }));
+
+    await ImportDownloadQueue.resume();
+    expect(await File('$path.unreadable').exists(), isFalse);
+    expect(ImportDownloadQueue.status.value.completed, 0);
+    expect(ImportDownloadQueue.contains(already.id), isFalse);
+    expect(ImportDownloadQueue.contains(valid.id), isTrue);
+    expect(ImportDownloadQueue.queuedTracks.single.id, valid.id);
+
+    ImportDownloadQueue.downloadWith = (_) async => false;
+    await ImportDownloadQueue.continueDownloads();
+    await until(() => ImportDownloadQueue.status.value.failed == 1);
+    expect(ImportDownloadQueue.failedTracks.single.id, valid.id);
+
+    await DatabaseService.saveDownloadedTrack(valid);
+    await until(() => ImportDownloadQueue.failedTracks.isEmpty);
+    expect(ImportDownloadQueue.contains(valid.id), isFalse);
   });
 }

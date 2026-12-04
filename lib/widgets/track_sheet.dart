@@ -17,6 +17,7 @@ import '../theme/haptics.dart';
 import '../utils/format.dart';
 import '../utils/snack.dart';
 import 'cached_cover_image.dart';
+import 'delete_download.dart';
 import 'sheet.dart';
 import 'sleep_timer_sheet.dart';
 import 'track_info_sheet.dart';
@@ -64,6 +65,7 @@ class TrackSheet extends StatefulWidget {
 class _TrackSheetState extends State<TrackSheet> {
   LibraryController get _library => AppServices.instance.library;
   StreamSubscription<String>? _downloadSub;
+  bool _favBusy = false;
 
   @override
   void initState() {
@@ -90,10 +92,11 @@ class _TrackSheetState extends State<TrackSheet> {
 
   void _play() {
     Haptics.light();
-    final downloaded = _library.isDownloaded(widget.track.id);
+    final track = _latest();
+    final downloaded = _library.isDownloaded(track.id);
     final parent = _dismiss();
-    unawaited(AppServices.instance.handler
-        .playTrack(widget.track, queue: widget.queue));
+    unawaited(
+        AppServices.instance.handler.playTrack(track, queue: widget.queue));
     if (!downloaded && parent.mounted) {
       showAppSnackBar(ScaffoldMessenger.of(parent), message: '下载完成后播放');
     }
@@ -101,30 +104,28 @@ class _TrackSheetState extends State<TrackSheet> {
 
   void _download() {
     Haptics.light();
-    unawaited(DownloadManager.instance.startDownload(widget.track));
+    unawaited(DownloadManager.instance.startDownload(_latest()));
   }
 
   Future<void> _toggleFavorite() async {
+    if (_favBusy) return;
+    _favBusy = true;
     Haptics.light();
-    await DatabaseService.toggleFavorite(widget.track);
+    try {
+      await DatabaseService.toggleFavorite(_latest());
+    } finally {
+      _favBusy = false;
+    }
   }
 
   Future<void> _deleteDownload() async {
-    final track = widget.track;
-    // Asked first, as in 下载管理: the song has to be fetched again.
-    if (!await confirmAction(
+    await deleteDownload(
       context,
-      title: '删除「${track.title}」的下载？',
-      confirm: '删除',
-    )) {
-      return;
-    }
-    if (!mounted) return;
-    final parent = _dismiss();
-    await DatabaseService.removeDownloadedTrack(track);
-    if (parent.mounted) {
-      showAppSnackBar(ScaffoldMessenger.of(parent), message: '已删除下载');
-    }
+      _latest(),
+      onConfirmedLocalDelete: () {
+        if (mounted) _dismiss();
+      },
+    );
   }
 
   @override
@@ -338,7 +339,7 @@ class _TrackSheetState extends State<TrackSheet> {
 }
 
 /// Picks a playlist (or makes one) to add [tracks] to.
-class PlaylistPicker extends StatelessWidget {
+class PlaylistPicker extends StatefulWidget {
   final List<Track> tracks;
 
   const PlaylistPicker({super.key, required this.tracks});
@@ -353,19 +354,69 @@ class PlaylistPicker extends StatelessWidget {
     return added == true;
   }
 
-  Future<void> _addTo(BuildContext context, Playlist playlist) async {
-    final messenger = ScaffoldMessenger.of(context);
-    Navigator.pop(context, true);
-    // Membership never downloads: offline availability is its own action.
-    await DatabaseService.addTracksToPlaylist(playlist.id, tracks);
-    showAppSnackBar(messenger, message: '已加入「${playlist.name}」');
+  @override
+  State<PlaylistPicker> createState() => _PlaylistPickerState();
+}
+
+class _PlaylistPickerState extends State<PlaylistPicker> {
+  bool _busy = false;
+
+  Future<void> _commitAdd(
+    ScaffoldMessengerState? messenger,
+    Playlist playlist,
+  ) async {
+    try {
+      // Membership never downloads: offline availability is its own action.
+      await DatabaseService.addTracksToPlaylist(playlist.id, widget.tracks);
+    } catch (e) {
+      debugPrint('Add to playlist failed: $e');
+      if (mounted) {
+        showAppToast(context, message: '加入歌单失败，请重试');
+      } else if (messenger != null && messenger.mounted) {
+        showAppSnackBar(messenger, message: '加入歌单失败，请重试');
+      }
+      return;
+    }
+    if (mounted) Navigator.pop(context, true);
+    if (messenger != null && messenger.mounted) {
+      showAppSnackBar(messenger, message: '已加入「${playlist.name}」');
+    }
   }
 
-  Future<void> _create(BuildContext context) async {
-    final name = await promptForText(context, title: '新建歌单', confirm: '创建');
-    if (name == null || !context.mounted) return;
-    final created = await DatabaseService.createPlaylist(name);
-    if (context.mounted) await _addTo(context, created);
+  Future<void> _addTo(Playlist playlist) async {
+    if (_busy) return;
+    _busy = true;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      await _commitAdd(messenger, playlist);
+    } finally {
+      _busy = false;
+    }
+  }
+
+  Future<void> _create() async {
+    if (_busy) return;
+    _busy = true;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      final name = await promptForText(context, title: '新建歌单', confirm: '创建');
+      if (name == null) return;
+      final Playlist created;
+      try {
+        created = await DatabaseService.createPlaylist(name);
+      } catch (e) {
+        debugPrint('Create playlist failed: $e');
+        if (mounted) {
+          showAppToast(context, message: '创建歌单失败，请重试');
+        } else if (messenger != null && messenger.mounted) {
+          showAppSnackBar(messenger, message: '创建歌单失败，请重试');
+        }
+        return;
+      }
+      await _commitAdd(messenger, created);
+    } finally {
+      _busy = false;
+    }
   }
 
   @override
@@ -379,7 +430,8 @@ class PlaylistPicker extends StatelessWidget {
         children: [
           SheetTitle(
             '加入歌单',
-            detail: tracks.length > 1 ? '${tracks.length} 首' : null,
+            detail:
+                widget.tracks.length > 1 ? '${widget.tracks.length} 首' : null,
           ),
           ConstrainedBox(
             constraints: BoxConstraints(
@@ -392,7 +444,7 @@ class PlaylistPicker extends StatelessWidget {
                 SheetAction(
                   icon: Icons.add_rounded,
                   label: '新建歌单',
-                  onTap: () => _create(context),
+                  onTap: _create,
                 ),
                 for (final playlist in library.playlists)
                   SheetAction(
@@ -402,7 +454,7 @@ class PlaylistPicker extends StatelessWidget {
                     label: playlist.name,
                     trailing: Text('${playlist.tracks.length}',
                         style: AppTypography.caption.copyWith(fontSize: 13)),
-                    onTap: () => _addTo(context, playlist),
+                    onTap: () => _addTo(playlist),
                   ),
               ],
             ),

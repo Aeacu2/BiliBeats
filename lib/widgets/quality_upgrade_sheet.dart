@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/bili_account.dart';
+import '../services/bilibili_sdk.dart';
 import '../services/quality_upgrade_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/haptics.dart';
@@ -35,7 +36,7 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
   int get _scanned => _scan.scanned;
   int get _total => _scan.total;
   List<QualityUpgradeCandidate> get _candidates => _scan.candidates;
-  final Set<String> _upgradingIds = {};
+  bool _upgradingAll = false;
 
   @override
   void initState() {
@@ -55,102 +56,110 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
   }
 
   Future<void> _upgradeCandidate(QualityUpgradeCandidate candidate) async {
+    if (_scan.upgradingIds.contains(candidate.track.id)) return;
     Haptics.light();
-    setState(() {
-      _upgradingIds.add(candidate.track.id);
-    });
     try {
-      await QualityUpgradeService.upgrade(candidate);
-      _scan.remove(candidate.track.id);
+      await _scan.upgradeTrack(candidate);
       if (!mounted) return;
-      showAppSnackBar(ScaffoldMessenger.of(context),
-          message: '已重新下载「${candidate.track.title}」');
+      showAppToast(context, message: '已重新下载「${candidate.track.title}」');
     } catch (e) {
+      debugPrint('Quality upgrade failed for ${candidate.track.id}: $e');
       if (!mounted) return;
-      showAppSnackBar(ScaffoldMessenger.of(context), message: '升级失败: $e');
-    } finally {
-      if (mounted) {
-        setState(() {
-          _upgradingIds.remove(candidate.track.id);
-        });
-      }
+      showAppToast(
+        context,
+        message: e is BiliApiException ? e.message : '升级未完成，请重试',
+      );
     }
   }
 
   Future<void> _upgradeAll() async {
-    if (_candidates.isEmpty) return;
-    Haptics.medium();
-    final messenger = ScaffoldMessenger.of(context);
-    final count = _candidates.length;
-    final toUpgrade = List<QualityUpgradeCandidate>.from(_candidates);
-    for (final candidate in toUpgrade) {
-      _scan.remove(candidate.track.id);
+    if (_candidates.isEmpty || _upgradingAll || _scan.upgradingIds.isNotEmpty) {
+      return;
     }
-    Navigator.of(context).pop();
-    unawaited(QualityUpgradeService.upgradeAll(toUpgrade));
-    showAppSnackBar(messenger, message: '正在逐首重新下载 $count 首歌曲，请保持应用运行');
+    Haptics.medium();
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    setState(() => _upgradingAll = true);
+    try {
+      final result = await _scan.upgradeAllCandidates();
+      final message = result.failed == 0
+          ? '已升级 ${result.upgraded} 首歌曲'
+          : result.upgraded == 0
+              ? '${result.failed} 首升级未完成，请重试'
+              : '已升级 ${result.upgraded} 首，${result.failed} 首未能升级';
+      if (mounted) {
+        showAppToast(context, message: message);
+      } else if (messenger != null && messenger.mounted) {
+        showAppSnackBar(messenger, message: message);
+      }
+    } finally {
+      if (mounted) setState(() => _upgradingAll = false);
+    }
   }
 
   Widget _buildAccountBanner() {
-    final account = BiliAccountStore.current.value;
-    if (account == null) {
-      return Container(
-        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        decoration: BoxDecoration(
-          color: AppColors.white10,
-          borderRadius: BorderRadius.circular(AppRadius.md),
-          border: Border.all(color: AppColors.white10),
-        ),
-        child: Row(
-          children: [
-            const Icon(Icons.info_outline_rounded,
-                color: AppColors.accent, size: 20),
-            const SizedBox(width: 10),
-            const Expanded(
-              child: Text(
-                '未登录 B 站账号，最高仅可获取 132k 音质。建议登录大会员以获取 Hi-Res 无损。',
-                style: AppTypography.caption,
-              ),
+    return ValueListenableBuilder<BiliAccount?>(
+      valueListenable: BiliAccountStore.current,
+      builder: (context, account, _) {
+        if (account == null) {
+          return Container(
+            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: AppColors.white10,
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              border: Border.all(color: AppColors.white10),
             ),
-            const SizedBox(width: 8),
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                final navigator = Navigator.of(context);
-                navigator.pop();
-                unawaited(BiliAccountSheet.show(navigator.context));
-              },
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                child: Text(
-                  '去登录',
-                  style: TextStyle(
-                    color: AppColors.accent,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+            child: Row(
+              children: [
+                const Icon(Icons.info_outline_rounded,
+                    color: AppColors.accent, size: 20),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    '未登录 B 站账号，最高仅可获取 132k 音质。建议登录大会员以获取 Hi-Res 无损。',
+                    style: AppTypography.caption,
                   ),
                 ),
-              ),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: () {
+                    final navigator = Navigator.of(context);
+                    navigator.pop();
+                    unawaited(BiliAccountSheet.show(navigator.context));
+                  },
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.accent,
+                    textStyle: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  child: const Text('去登录'),
+                ),
+              ],
             ),
-          ],
-        ),
-      );
-    }
+          );
+        }
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
-      child: Row(
-        children: [
-          const Icon(Icons.account_circle_outlined,
-              size: 16, color: AppColors.textFaint),
-          const SizedBox(width: 6),
-          Text(
-            '当前账号：${account.name.isNotEmpty ? account.name : "已登录"}',
-            style: AppTypography.caption,
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+          child: Row(
+            children: [
+              const Icon(Icons.account_circle_outlined,
+                  size: 16, color: AppColors.textFaint),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '当前账号：${account.name.isNotEmpty ? account.name : "已登录"}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.caption,
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -221,6 +230,7 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
         );
       }
 
+      final upgradingAny = _upgradingAll || _scan.upgradingIds.isNotEmpty;
       return Expanded(
         child: Column(
           children: [
@@ -249,7 +259,7 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
                   final isDolby = candidate.targetQuality.contains('杜比') ||
                       candidate.targetQualityId == 30250;
                   final isUpgrading =
-                      _upgradingIds.contains(candidate.track.id);
+                      _scan.upgradingIds.contains(candidate.track.id);
 
                   return SongTile(
                     key: ValueKey('candidate-${candidate.track.id}'),
@@ -266,12 +276,12 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
                                 horizontal: 6, vertical: 2),
                             decoration: BoxDecoration(
                               color: isHiRes
-                                  ? const Color(0x2ED4AF37)
-                                  : const Color(0x2EFF6699),
+                                  ? AppColors.hiResGold20
+                                  : AppColors.accent22,
                               borderRadius: BorderRadius.circular(4),
                               border: Border.all(
                                 color: isHiRes
-                                    ? const Color(0xFFD4AF37)
+                                    ? AppColors.hiResGold
                                     : AppColors.accent,
                                 width: 0.8,
                               ),
@@ -282,7 +292,7 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
                                 fontSize: 10,
                                 fontWeight: FontWeight.bold,
                                 color: isHiRes
-                                    ? const Color(0xFFE5C158)
+                                    ? AppColors.hiResGoldLight
                                     : AppColors.accent,
                               ),
                             ),
@@ -311,9 +321,11 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
               child: PrimaryButton(
-                label: '一键全部升级 (${_candidates.length} 首)',
+                label: upgradingAny
+                    ? '正在升级...'
+                    : '一键全部升级 (${_candidates.length} 首)',
                 icon: Icons.upgrade_rounded,
-                onPressed: _upgradeAll,
+                onPressed: upgradingAny ? null : _upgradeAll,
               ),
             ),
           ],
@@ -326,6 +338,7 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final upgradingAny = _upgradingAll || _scan.upgradingIds.isNotEmpty;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -338,7 +351,8 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
           trailing: _state == QualityScanState.finished
               ? IconButton(
                   tooltip: '重新检查',
-                  onPressed: () => unawaited(_scan.start()),
+                  onPressed:
+                      upgradingAny ? null : () => unawaited(_scan.start()),
                   icon: const Icon(Icons.refresh_rounded),
                 )
               : null,

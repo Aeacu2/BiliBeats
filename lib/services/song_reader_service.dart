@@ -42,7 +42,14 @@ class SongReaderService {
     final support = await getApplicationSupportDirectory();
     final dir = Directory('${support.path}/song_model');
     final have = File('${dir.path}/$_stamp');
-    if (have.existsSync() && have.readAsStringSync() == stamp) return dir.path;
+    if (have.existsSync() &&
+        have.readAsStringSync() == stamp &&
+        _files.every((name) {
+          final file = File('${dir.path}/$name');
+          return file.existsSync() && file.lengthSync() > 0;
+        })) {
+      return dir.path;
+    }
     await dir.create(recursive: true);
     if (have.existsSync()) have.deleteSync();
     for (final name in _files) {
@@ -87,6 +94,7 @@ class SongReaderService {
         durationSeconds,
       ]);
     } catch (e) {
+      _unpacked = null;
       debugPrint('Song model failed: $e');
       return null;
     }
@@ -97,7 +105,8 @@ class SongReaderService {
 class _ReaderWorker {
   _ReaderWorker._();
 
-  final Completer<SendPort?> _ready = Completer();
+  final Completer<SendPort> _portCompleter = Completer<SendPort>();
+  late final Future<SendPort> _ready = _portCompleter.future..ignore();
   final RawReceivePort _replies = RawReceivePort();
   final Map<int, Completer<SongReading?>> _waiting = {};
   int _next = 0;
@@ -112,14 +121,23 @@ class _ReaderWorker {
     worker._replies.handler = (Object? message) {
       if (message is SendPort) {
         worker._startup?.cancel();
-        worker._ready.complete(message);
-      } else if (message is List && message.length == 2 && message[0] is int) {
-        // (id, reading) — or (id, error text) when the reading failed.
+        if (!worker._portCompleter.isCompleted) {
+          worker._portCompleter.complete(message);
+        }
+      } else if (message is List && message.length >= 2 && message[0] is int) {
+        // (id, reading) — or (id, error text, loadFailed) when it failed.
         final reply = message[1];
         worker._waiting.remove(message[0])?.complete(
               reply is SongReading ? reply : null,
             );
-        if (reply is String) debugPrint('Song model failed: $reply');
+        if (reply is String) {
+          debugPrint('Song model failed: $reply');
+          if (message.length >= 3 && message[2] == true) {
+            SongReaderService._unpacked = null;
+            worker._close();
+            return;
+          }
+        }
         worker._scheduleExit();
       } else {
         // The isolate died (out of memory, a crash): what was asked of it
@@ -138,6 +156,9 @@ class _ReaderWorker {
         if (worker._closed) worker._isolate?.kill();
       } catch (e) {
         debugPrint('Song model worker failed to start: $e');
+        if (!worker._portCompleter.isCompleted) {
+          worker._portCompleter.completeError(e);
+        }
         worker._close();
       }
     }());
@@ -147,12 +168,17 @@ class _ReaderWorker {
   Future<SongReading?> read(List<Object> request) async {
     if (_closed) return null;
     _idle?.cancel();
+    final SendPort port;
+    try {
+      port = await _ready;
+    } catch (_) {
+      return null;
+    }
+    if (_closed) return null;
     final id = _next++;
     final answer = Completer<SongReading?>();
     _waiting[id] = answer;
     try {
-      final port = await _ready.future;
-      if (port == null || _closed) return null;
       port.send([id, ...request]);
     } catch (_) {
       _waiting.remove(id);
@@ -172,9 +198,11 @@ class _ReaderWorker {
     _closed = true;
     _idle?.cancel();
     _startup?.cancel();
-    if (!_ready.isCompleted) _ready.complete(null);
     if (identical(SongReaderService._worker, this)) {
       SongReaderService._worker = null;
+    }
+    if (!_portCompleter.isCompleted) {
+      _portCompleter.completeError(StateError('worker closed'));
     }
     _isolate?.kill();
     _replies.close();
@@ -208,7 +236,9 @@ class _ReaderWorker {
           ),
         ]);
       } catch (e) {
-        replies.send([m[0], '$e']);
+        final loadFailed = reader == null;
+        replies.send([m[0], '$e', loadFailed]);
+        if (loadFailed) requests.close();
       }
     });
     replies.send(requests.sendPort);

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -79,28 +80,85 @@ class ImportDownloadQueue {
 
   static Future<void> _load() => _loading ??= _readQueue();
 
+  // Lives as long as the app.
+  // ignore: cancel_subscriptions
+  static StreamSubscription<void>? _libSub;
+
+  static void _ensureListeners() {
+    _libSub ??= DatabaseService.libraryUpdateStream.listen((_) {
+      if (_pending.isNotEmpty) unawaited(_pruneDownloaded());
+    });
+  }
+
+  static Future<void> _pruneDownloaded() async {
+    if (!_loaded || _pending.isEmpty) return;
+    final generation = _generation;
+    final downloaded = {
+      for (final t in await DatabaseService.getDownloadedTracks()) t.id,
+    };
+    if (generation != _generation || _pending.isEmpty) return;
+    var removed = 0;
+    _pending.removeWhere((p) {
+      if (!downloaded.contains(p.track.id)) return false;
+      if (_running.contains(p.track.id) &&
+          !_failedThisRun.contains(p.track.id)) {
+        return false;
+      }
+      _jobTokens.remove(p.track.id);
+      _failedThisRun.remove(p.track.id);
+      removed++;
+      return true;
+    });
+    if (removed > 0) {
+      _completed += removed;
+      await _save();
+      _pump();
+    }
+  }
+
   static Future<void> _readQueue() async {
     if (_loaded) return;
     _loaded = true;
+    _ensureListeners();
+    final generation = _generation;
     try {
       final text = await StoreFiles.readText(_file);
-      if (text == null) return;
+      if (text == null || generation != _generation) return;
       final payload = StoreFiles.unwrap(jsonDecode(text));
+      if (payload is! Map && payload is! List) {
+        throw const FormatException('Invalid import queue payload');
+      }
       _paused = payload is Map && payload['paused'] == true;
-      _completed = payload is Map && payload['completed'] is int
-          ? payload['completed'] as int
-          : 0;
+      final rawCompleted = payload is Map ? payload['completed'] : null;
+      _completed = rawCompleted is num ? math.max(0, rawCompleted.toInt()) : 0;
       final items = payload is Map ? payload['items'] : payload;
+      if (items == null) return;
+      if (items is! List) {
+        throw const FormatException('Invalid import queue items');
+      }
+      final here = {
+        for (final t in await DatabaseService.getDownloadedTracks()) t.id,
+      };
+      if (generation != _generation) return;
       final queued = {for (final p in _pending) p.track.id};
-      for (final raw in items as List? ?? const []) {
+      for (final raw in items) {
         if (raw is! Map) continue;
-        final track =
-            Track.fromMap(Map<String, dynamic>.from(raw['track'] as Map));
-        if (!queued.add(track.id)) continue;
-        _pending.add((
-          track: track,
-          attempts: (raw['attempts'] as num?)?.toInt() ?? 0,
-        ));
+        try {
+          final trackMap = raw['track'];
+          if (trackMap is! Map) continue;
+          final track = Track.fromMap(Map<String, dynamic>.from(trackMap));
+          if (here.contains(track.id)) continue;
+          if (!queued.add(track.id)) continue;
+          final rawAttempts = raw['attempts'];
+          final attempts =
+              rawAttempts is num ? math.max(0, rawAttempts.toInt()) : 0;
+          _pending.add((
+            track: track,
+            attempts: attempts,
+          ));
+        } catch (e) {
+          debugPrint('ImportDownloadQueue skipped bad item: $e');
+        }
       }
     } catch (e) {
       debugPrint('ImportDownloadQueue queue skipped: $e');
@@ -110,18 +168,14 @@ class ImportDownloadQueue {
   }
 
   static Future<void> _save() async {
-    try {
-      await StoreFiles.write(_file, {
-        'paused': _paused,
-        'completed': _completed,
-        'items': [
-          for (final p in _pending)
-            {'track': trackMapForTransfer(p.track), 'attempts': p.attempts}
-        ],
-      });
-    } catch (e) {
-      debugPrint('ImportDownloadQueue queue not saved: $e');
-    }
+    await StoreFiles.save(_file, {
+      'paused': _paused,
+      'completed': _completed,
+      'items': [
+        for (final p in _pending)
+          {'track': trackMapForTransfer(p.track), 'attempts': p.attempts}
+      ],
+    });
   }
 
   static Future<int> enqueueDownloads(List<Track> tracks) async {
@@ -282,6 +336,8 @@ class ImportDownloadQueue {
   @visibleForTesting
   static void resetForTest() {
     _generation++;
+    _libSub?.cancel();
+    _libSub = null;
     _interrupted.clear();
     _jobTokens.clear();
     _pending.clear();

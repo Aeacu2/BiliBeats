@@ -103,7 +103,9 @@ class OnlineSearchController extends ChangeNotifier {
   /// [force] is the 重试 button: a deliberate tap is not made to wait.
   Future<void> loadMore({bool force = false}) async {
     final next = _nextPage;
-    if (next == null || _loadingMore) return;
+    if (next == null || _query.isEmpty || _loading || _failed || _loadingMore) {
+      return;
+    }
     // A failed page gets a quiet retry window instead of re-firing on every
     // scroll pixel.
     if (!force &&
@@ -141,10 +143,20 @@ class OnlineSearchController extends ChangeNotifier {
 
   /// Forgets the current results (the field was cleared).
   void clear() {
+    if (_query.isEmpty &&
+        _results.isEmpty &&
+        !_loading &&
+        !_loadingMore &&
+        !_failed &&
+        !_loadMoreFailed &&
+        reachedEnd) {
+      return;
+    }
     ++_token;
     _query = '';
     _results = const [];
     _seen.clear();
+    _page = 1;
     _loading = false;
     _failed = false;
     _loadingMore = false;

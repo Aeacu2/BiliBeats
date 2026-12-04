@@ -32,7 +32,7 @@ class ProgressRing extends StatelessWidget {
             width: size,
             height: size,
             child: CircularProgressIndicator(
-              value: fraction.clamp(0.0, 1.0),
+              value: fraction.isFinite ? fraction.clamp(0.0, 1.0) : 0.0,
               strokeWidth: strokeWidth,
               backgroundColor: trackColor,
               valueColor: const AlwaysStoppedAnimation<Color>(AppColors.accent),

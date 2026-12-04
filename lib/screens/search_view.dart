@@ -171,7 +171,8 @@ class _SearchViewState extends State<SearchView> {
   }
 
   List<Widget> _recommendations() {
-    if (!_recs.loaded || (_recs.loading && _recs.tracks.isEmpty)) {
+    if ((!_recs.loaded && !_recs.failed) ||
+        (_recs.loading && _recs.tracks.isEmpty)) {
       return const [_Skeletons()];
     }
     if (_recs.tracks.isEmpty) {

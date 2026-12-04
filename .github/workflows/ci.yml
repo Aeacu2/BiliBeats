@@ -26,6 +26,12 @@ jobs:
       - name: Fetch dependencies
         run: flutter pub get --enforce-lockfile
 
+      - name: Cache the song model
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: assets/song_model
+          key: song-model-${{ hashFiles('tool/fetch_song_model.sh') }}
+
       # Not in the repository (too large); with it the tests that read real
       # videos with the model run, instead of being skipped.
       - name: Fetch the song model
@@ -83,6 +89,12 @@ jobs:
       - name: Select the Android JDK
         if: matrix.platform == 'android'
         run: flutter config --jdk-dir="$JAVA_HOME"
+
+      - name: Cache the song model
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: assets/song_model
+          key: song-model-${{ hashFiles('tool/fetch_song_model.sh') }}
 
       - name: Build obfuscated release
         env:

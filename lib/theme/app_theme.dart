@@ -44,6 +44,11 @@ class AppColors {
   // Semantic
   static const Color success = Color(0xFF34C77B);
   static const Color danger = Color(0xFFFF453A);
+
+  // Audio quality badges
+  static const Color hiResGold = Color(0xFFD4AF37);
+  static const Color hiResGoldLight = Color(0xFFE5C158);
+  static const Color hiResGold20 = Color(0x2ED4AF37);
 }
 
 /// Corner-radius scale.
@@ -135,7 +140,7 @@ class AppTheme {
         primary: AppColors.accent,
         secondary: AppColors.accent,
         surface: AppColors.backgroundElevated,
-        onPrimary: Colors.white,
+        onPrimary: AppColors.textPrimary,
       ),
       splashFactory: InkSparkle.splashFactory,
     );
@@ -209,7 +214,10 @@ class AppTheme {
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(shape: const StadiumBorder()),
+        style: OutlinedButton.styleFrom(
+          shape: const StadiumBorder(),
+          minimumSize: const Size(48, 48),
+        ),
       ),
       tooltipTheme: TooltipThemeData(
         decoration: BoxDecoration(

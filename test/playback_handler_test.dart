@@ -515,6 +515,32 @@ void main() {
     await handler.dispose();
   });
 
+  test('a failed loudness lookup is retried on the next play', () async {
+    final t = await downloaded(['pb-retry-loud-a', 'pb-retry-loud-b']);
+    final fake = FakeAudioPlayer();
+    var lookups = 0;
+    final handler = BiliBeatsAudioHandler(
+      player: fake,
+      manageAudioSession: false,
+      loudnessLookup: (bvid, cid) async {
+        if (bvid != t[0].bvid) return null;
+        lookups++;
+        return lookups == 1 ? null : -8.0;
+      },
+    );
+
+    await handler.playTrack(t[0], queue: t);
+    await pumpEventQueue();
+    expect(lookups, 1);
+    fake.simulateAutoAdvance();
+    await pumpEventQueue();
+    fake.simulateAutoAdvance();
+    await waitFor(() => handler.currentTrack?.loudness == -8.0);
+    expect(lookups, 2);
+    expect(fake.volumeValue, closeTo(0.501, 0.005));
+    await handler.dispose();
+  });
+
   test('play after stop carries on with the same queue', () async {
     final t = await downloaded(['pb-stop-a', 'pb-stop-b']);
     final fake = FakeAudioPlayer();
@@ -556,6 +582,7 @@ void main() {
     final fake = FakeAudioPlayer();
     final handler = handlerFor(fake);
     await handler.playTrack(t[0], queue: t);
+    expect(handler.mediaItem.value?.id, t[0].id);
 
     await handler.removeTracks({t[0].id});
     await pumpEventQueue();
@@ -579,5 +606,71 @@ void main() {
     expect(queueIds(handler), [t[1].id, t[2].id]);
 
     await handler.dispose();
+  });
+
+  test('lyric calibration hold loops a trimmed song at its trim end', () async {
+    final t = await downloaded(['pb-trimhold-a', 'pb-trimhold-b']);
+    await TrimStore.set(t[0].id,
+        const Trim(start: Duration(seconds: 10), end: Duration(seconds: 120)));
+    final fake = FakeAudioPlayer();
+    final handler = handlerFor(fake);
+    await handler.playTrack(t[0], queue: t);
+    expect(fake.positionValue, const Duration(seconds: 10));
+
+    final release = handler.holdAutoAdvance();
+    await pumpEventQueue();
+
+    fake.emitPosition(const Duration(seconds: 120));
+    await waitFor(() => fake.positionValue == const Duration(seconds: 10));
+    expect(handler.currentTrack, t[0]);
+
+    release();
+    await TrimStore.set(t[0].id, null);
+    await handler.dispose();
+  });
+
+  test('playCollection starts a trimmed opening song at its trim start',
+      () async {
+    final t = await downloaded(['pb-colltrim-a']);
+    await TrimStore.set(t[0].id, const Trim(start: Duration(seconds: 15)));
+    final fake = FakeAudioPlayer();
+    final handler = handlerFor(fake);
+
+    await handler.playCollection(t);
+    expect(fake.positionValue, const Duration(seconds: 15));
+
+    await TrimStore.set(t[0].id, null);
+    await handler.dispose();
+  });
+
+  test('end-of-track sleep timer clears and pauses on queue completion',
+      () async {
+    final t = await downloaded(['pb-eotcomp-a', 'pb-eotcomp-b']);
+    final fake = FakeAudioPlayer();
+    final handler = handlerFor(fake);
+    await handler.playTrack(t[1], queue: t);
+    await handler.setLoopMode(LoopMode.off);
+
+    handler.setSleepTimer(SleepTimerMode.endOfTrack);
+    expect(handler.sleepTimerState.mode, SleepTimerMode.endOfTrack);
+
+    fake.simulateCompleted();
+    await waitFor(() => !handler.isPlaying);
+    await pumpEventQueue();
+    expect(handler.sleepTimerState.mode, SleepTimerMode.off);
+
+    await handler.dispose();
+  });
+
+  test('PlaybackSession.fromMap clamps negative positionMs to zero', () {
+    final session = PlaybackSession.fromMap({
+      'trackIds': ['a_p1'],
+      'currentId': 'a_p1',
+      'positionMs': -5000,
+      'shuffle': false,
+      'loop': 'all',
+    });
+    expect(session, isNotNull);
+    expect(session!.position, Duration.zero);
   });
 }

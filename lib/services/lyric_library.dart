@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/lyrics.dart';
 import 'bili_http.dart';
+import 'lyrics_engine.dart';
 
 /// A recording as a music service lists it.
 @immutable
@@ -54,11 +55,31 @@ class LyricLibrary {
   static Future<String?> Function(
       String url, String? body, Future<String?> Function() fetch)? transport;
 
+  static void _recordFailure() {
+    failures++;
+    LyricsEngine.recordZoneFailure();
+  }
+
   static Future<String?> _request(String url,
-      {String? body, Map<String, String> headers = const {}}) {
-    Future<String?> fetch() => _fetch(url, body: body, headers: headers);
+      {String? body, Map<String, String> headers = const {}}) async {
     final via = transport;
-    return via == null ? fetch() : via(url, body, fetch);
+    if (via == null) return _fetch(url, body: body, headers: headers);
+    var fetchFailed = false;
+    try {
+      final res = await via(url, body, () async {
+        final answer = await _fetch(url, body: body, headers: headers);
+        if (answer == null) fetchFailed = true;
+        return answer;
+      });
+      if (res == null && !fetchFailed) {
+        _recordFailure();
+      }
+      return res;
+    } catch (e) {
+      debugPrint('Library transport error: $e');
+      _recordFailure();
+      return null;
+    }
   }
 
   static Future<String?> _fetch(String url,
@@ -81,7 +102,7 @@ class LyricLibrary {
     } catch (e) {
       debugPrint('Library HTTP error: $e');
     }
-    failures++;
+    _recordFailure();
     return null;
   }
 
@@ -113,23 +134,40 @@ class LyricLibrary {
     if (body == null) return null;
     try {
       final json = jsonDecode(body);
-      final info = json['data']?['info'];
-      if (info is! List) return json['status'] == 1 ? const [] : null;
+      if (json is! Map || json['status'] != 1) {
+        _recordFailure();
+        return null;
+      }
+      final data = json['data'];
+      if (data == null) return const [];
+      if (data is! Map) {
+        _recordFailure();
+        return null;
+      }
+      final info = data['info'];
+      if (info == null) return const [];
+      if (info is! List) {
+        _recordFailure();
+        return null;
+      }
       return [
         for (final s in info.whereType<Map>())
           if (s['hash'] is String && (s['hash'] as String).isNotEmpty)
             LibrarySong(
               source: 'kugou',
-              title: '${s['songname'] ?? ''}'.trim(),
-              artists: _names('${s['singername'] ?? ''}'),
-              seconds: (s['duration'] as num?)?.toInt() ?? 0,
-              album: '${s['album_name'] ?? ''}',
+              title: (s['songname'] is String ? s['songname'] as String : '')
+                  .trim(),
+              artists: _names(
+                  s['singername'] is String ? s['singername'] as String : ''),
+              seconds:
+                  s['duration'] is num ? (s['duration'] as num).toInt() : 0,
+              album: s['album_name'] is String ? s['album_name'] as String : '',
               key: s['hash'] as String,
             ),
       ];
     } catch (e) {
       debugPrint('Kugou search unreadable: $e');
-      failures++;
+      _recordFailure();
       return null;
     }
   }
@@ -155,26 +193,39 @@ class LyricLibrary {
     );
     if (body == null) return null;
     try {
-      final req = jsonDecode(body)['req'];
+      final decoded = jsonDecode(body);
+      final req = decoded is Map ? decoded['req'] : null;
       if (req is! Map || req['code'] != 0) {
-        failures++;
+        _recordFailure();
         return null;
       }
-      final list = req['data']?['body']?['song']?['list'];
+      final data = req['data'];
+      final reqBody = data is Map ? data['body'] : null;
+      final songObj = reqBody is Map ? reqBody['song'] : null;
+      final list = songObj is Map ? songObj['list'] : null;
       if (list is! List) return const [];
       LibrarySong? song(Map s) {
         final mid = s['mid'];
         if (mid is! String || mid.isEmpty) return null;
+        final rawTitle = s['title'] is String
+            ? s['title'] as String
+            : (s['name'] is String ? s['name'] as String : '');
+        final album = s['album'];
+        final albumName = album is Map && album['name'] is String
+            ? album['name'] as String
+            : '';
         return LibrarySong(
           source: 'qq',
-          title: '${s['title'] ?? s['name'] ?? ''}'.trim(),
+          title: rawTitle.trim(),
           artists: [
-            for (final a in (s['singer'] as List? ?? const []).whereType<Map>())
+            for (final a
+                in (s['singer'] is List ? s['singer'] as List : const [])
+                    .whereType<Map>())
               if (a['name'] is String && (a['name'] as String).isNotEmpty)
                 a['name'] as String,
           ],
-          seconds: (s['interval'] as num?)?.toInt() ?? 0,
-          album: '${(s['album'] as Map?)?['name'] ?? ''}',
+          seconds: s['interval'] is num ? (s['interval'] as num).toInt() : 0,
+          album: albumName,
           key: mid,
         );
       }
@@ -185,13 +236,14 @@ class LyricLibrary {
             // Other recordings of the same song (live, remastered) are folded
             // under the first: the one sought is often among them.
             song(s),
-            for (final g in (s['grp'] as List? ?? const []).whereType<Map>())
+            for (final g in (s['grp'] is List ? s['grp'] as List : const [])
+                .whereType<Map>())
               song(g),
           ].whereType<LibrarySong>(),
       ];
     } catch (e) {
       debugPrint('QQ search unreadable: $e');
-      failures++;
+      _recordFailure();
       return null;
     }
   }
@@ -223,6 +275,18 @@ class LyricLibrary {
     );
   }
 
+  static dynamic _decodeJsonOrJsonp(String body) {
+    final trimmed = body.trim();
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+      final m = RegExp(r'^[A-Za-z_$][\w$]*\s*\(([\s\S]*)\)\s*;?$')
+          .firstMatch(trimmed);
+      if (m != null) {
+        return jsonDecode(m.group(1)!);
+      }
+    }
+    return jsonDecode(trimmed);
+  }
+
   static Future<List<LyricLine>?> _kugouLines(LibrarySong song) async {
     final found = await _request(
         'https://krcs.kugou.com/search?ver=1&man=yes&client=mobi&keyword='
@@ -230,21 +294,70 @@ class LyricLibrary {
         '&hash=${Uri.encodeQueryComponent(song.key)}&album_audio_id=');
     if (found == null) return null;
     try {
-      final candidates = jsonDecode(found)['candidates'];
-      if (candidates is! List || candidates.isEmpty) return const [];
-      final pick = candidates.first as Map;
-      final id = Uri.encodeQueryComponent('${pick['id']}');
-      final key = Uri.encodeQueryComponent('${pick['accesskey']}');
+      final foundJson = jsonDecode(found);
+      if (foundJson is! Map ||
+          (foundJson['status'] != null &&
+              foundJson['status'] != 200 &&
+              foundJson['status'] != 1)) {
+        _recordFailure();
+        return null;
+      }
+      final candidates = foundJson['candidates'];
+      if (candidates == null) {
+        if (foundJson['status'] == 200 || foundJson['status'] == 1) {
+          return const [];
+        }
+        _recordFailure();
+        return null;
+      }
+      if (candidates is! List) {
+        _recordFailure();
+        return null;
+      }
+      if (candidates.isEmpty) return const [];
+      String? pickId;
+      String? pickKey;
+      for (final c in candidates.whereType<Map>()) {
+        final id = c['id'];
+        final key = c['accesskey'];
+        final validId =
+            (id is String && id.isNotEmpty) || (id is int && id > 0);
+        final validKey = key is String && key.isNotEmpty;
+        if (validId && validKey) {
+          pickId = '$id';
+          pickKey = key;
+          break;
+        }
+      }
+      if (pickId == null || pickKey == null) {
+        _recordFailure();
+        return null;
+      }
       final file = await _request('https://lyrics.kugou.com/download?ver=1'
-          '&client=pc&id=$id&accesskey=$key'
+          '&client=pc&id=${Uri.encodeQueryComponent(pickId)}'
+          '&accesskey=${Uri.encodeQueryComponent(pickKey)}'
           '&fmt=krc&charset=utf8');
       if (file == null) return null;
-      final content = jsonDecode(file)['content'];
-      if (content is! String || content.isEmpty) return const [];
-      return await compute(_parsePackedKrc, content);
+      final fileJson = jsonDecode(file);
+      if (fileJson is! Map ||
+          (fileJson['status'] != null &&
+              fileJson['status'] != 200 &&
+              fileJson['status'] != 1)) {
+        _recordFailure();
+        return null;
+      }
+      final content = fileJson['content'];
+      if (content == null) return const [];
+      if (content is! String) {
+        _recordFailure();
+        return null;
+      }
+      if (content.isEmpty) return const [];
+      return await compute(
+          _parsePackedKrc, content.replaceAll(RegExp(r'\s+'), ''));
     } catch (e) {
       debugPrint('Kugou lyrics unreadable: $e');
-      failures++;
+      _recordFailure();
       return null;
     }
   }
@@ -259,13 +372,26 @@ class LyricLibrary {
     );
     if (body == null) return null;
     try {
-      final json = jsonDecode(body);
-      final lines = parseLrc('${json['lyric'] ?? ''}');
-      final trans = parseLrc('${json['trans'] ?? ''}');
+      final json = _decodeJsonOrJsonp(body);
+      if (json is! Map || (json['retcode'] != null && json['retcode'] != 0)) {
+        _recordFailure();
+        return null;
+      }
+      final rawLyric = json['lyric'];
+      final rawTrans = json['trans'];
+      if ((rawLyric != null && rawLyric is! String) ||
+          (rawTrans != null && rawTrans is! String)) {
+        _recordFailure();
+        return null;
+      }
+      final lines = parseLrc(
+          rawLyric is String ? LyricsEngine.unescapeHtml(rawLyric) : '');
+      final trans = parseLrc(
+          rawTrans is String ? LyricsEngine.unescapeHtml(rawTrans) : '');
       return withTranslation(lines, trans);
     } catch (e) {
       debugPrint('QQ lyrics unreadable: $e');
-      failures++;
+      _recordFailure();
       return null;
     }
   }
@@ -273,7 +399,7 @@ class LyricLibrary {
   /// Pairs each line with the translated line timed with it.
   static List<LyricLine> withTranslation(
       List<LyricLine> lines, List<LyricLine> trans) {
-    if (trans.isEmpty || lines.isEmpty || lines.last.time == 0) return lines;
+    if (trans.isEmpty || lines.isEmpty || lines.last.time <= 0) return lines;
     final out = List<LyricLine>.of(lines);
     var ti = 0;
     for (var i = 0; i < out.length; i++) {
@@ -309,19 +435,21 @@ class LyricLibrary {
   static const int _maxKrcBytes = 4 << 20;
 
   static List<LyricLine> _parsePackedKrc(String content) =>
-      parseKrc(decodeKrc(base64.decode(content)));
+      parseKrc(decodeKrc(base64.decode(base64.normalize(content))));
 
   /// A `.krc` file as text: four bytes of magic, then the rest XORed with a
   /// fixed key and deflated.
   @visibleForTesting
   static String decodeKrc(List<int> file) {
-    if (file.length < 5) return '';
-    if (file.length > _maxKrcBytes ||
+    if (file.length > _maxKrcBytes) {
+      throw const FormatException('Invalid KRC file');
+    }
+    if (file.length < 5 ||
         file[0] != 0x6b ||
         file[1] != 0x72 ||
         file[2] != 0x63 ||
         file[3] != 0x31) {
-      throw const FormatException('Invalid KRC file');
+      return '';
     }
     final plain = Uint8List(file.length - 4);
     for (var i = 0; i < plain.length; i++) {
@@ -336,25 +464,26 @@ class LyricLibrary {
 
   static final RegExp _krcLine = RegExp(r'^\[(\d+),(\d+)\](.*)$');
   static final RegExp _krcWord = RegExp(r'<(\d+),(\d+),\d+>([^<]*)');
-  static final RegExp _krcLanguage = RegExp(r'^\[language:([^\]]*)\]');
+  static final RegExp _krcLanguage =
+      RegExp(r'^\[language:([^\]]*)\]', multiLine: true);
 
   /// Kugou's format: `[line start,length]<word offset,length,0>word…`, in
   /// milliseconds, with translations packed in a `[language:…]` tag.
   static List<LyricLine> parseKrc(String text) {
-    final lines = <LyricLine>[];
+    final normalized = text.replaceFirst('\uFEFF', '');
     List? translated;
-    for (final raw in const LineSplitter().convert(text)) {
-      final line = raw.replaceFirst('﻿', '').trimRight();
-      final language = _krcLanguage.firstMatch(line);
-      if (language != null) {
-        translated = _krcTranslation(language.group(1)!);
-        continue;
-      }
+    for (final language in _krcLanguage.allMatches(normalized)) {
+      translated = _krcTranslation(language.group(1)!) ?? translated;
+    }
+    final lines = <LyricLine>[];
+    for (final raw in const LineSplitter().convert(normalized)) {
+      final line = raw.replaceFirst('\uFEFF', '').trimRight();
       final timed = _krcLine.firstMatch(line);
       if (timed == null) continue;
       final start = int.parse(timed.group(1)!);
+      final rawWords = timed.group(3)!;
       final words = [
-        for (final w in _krcWord.allMatches(timed.group(3)!))
+        for (final w in _krcWord.allMatches(rawWords))
           if (w.group(3)!.isNotEmpty)
             LyricWord(
               start: (start + int.parse(w.group(1)!)) / 1000,
@@ -363,9 +492,42 @@ class LyricLibrary {
               text: w.group(3)!,
             ),
       ];
+      // Trim boundary spaces from the boundary words themselves so
+      // `words.map((w) => w.text).join() == plain` holds for KaraokeText.
+      while (words.isNotEmpty) {
+        final trimmed = words.first.text.trimLeft();
+        if (trimmed.isEmpty) {
+          words.removeAt(0);
+        } else {
+          if (trimmed != words.first.text) {
+            words[0] = LyricWord(
+              start: words.first.start,
+              end: words.first.end,
+              text: trimmed,
+            );
+          }
+          break;
+        }
+      }
+      while (words.isNotEmpty) {
+        final lastIdx = words.length - 1;
+        final trimmed = words[lastIdx].text.trimRight();
+        if (trimmed.isEmpty) {
+          words.removeLast();
+        } else {
+          if (trimmed != words[lastIdx].text) {
+            words[lastIdx] = LyricWord(
+              start: words[lastIdx].start,
+              end: words[lastIdx].end,
+              text: trimmed,
+            );
+          }
+          break;
+        }
+      }
       final plain = words.isEmpty
-          ? timed.group(3)!.trim()
-          : words.map((w) => w.text).join().trim();
+          ? (_krcWord.hasMatch(rawWords) ? '' : rawWords.trim())
+          : words.map((w) => w.text).join();
       // Kept even when empty: translations are matched by line number.
       lines.add(LyricLine(
         time: start / 1000,
@@ -380,8 +542,10 @@ class LyricLibrary {
       String? translation;
       if (translated != null && i < translated.length) {
         final row = translated[i];
-        final t = row is List && row.isNotEmpty ? '${row.first}'.trim() : '';
-        if (t.isNotEmpty) translation = t;
+        final t = row is List && row.isNotEmpty && row.first is String
+            ? (row.first as String).trim()
+            : '';
+        if (t.isNotEmpty && t != '//') translation = t;
       }
       out.add((
         index: i,
@@ -406,8 +570,12 @@ class LyricLibrary {
   /// `language` tag, one row per lyric line.
   static List? _krcTranslation(String tag) {
     try {
-      final json = jsonDecode(utf8.decode(base64.decode(tag)));
-      for (final part in (json['content'] as List? ?? const [])) {
+      final normalized = base64.normalize(tag.replaceAll(RegExp(r'\s+'), ''));
+      final json = jsonDecode(utf8.decode(base64.decode(normalized)));
+      if (json is! Map) return null;
+      final content = json['content'];
+      if (content is! List) return null;
+      for (final part in content) {
         if (part is Map && part['type'] == 1 && part['lyricContent'] is List) {
           return part['lyricContent'] as List;
         }

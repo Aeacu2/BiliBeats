@@ -279,7 +279,7 @@ def collate(items, device):
 
 def decode(item, tag_logp, song_logp, thr=0.5):
     """-> None or (song, [performers]) read off the predicted tags."""
-    if song_logp[1].exp().item() < thr:
+    if 1 - song_logp[0].exp().item() < thr:
         return None
     pred = tag_logp.argmax(-1).tolist()
     prob = tag_logp.exp()

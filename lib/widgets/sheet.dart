@@ -81,23 +81,85 @@ class SheetTitle extends StatelessWidget {
         height: 48,
         child: Row(
           children: [
-            Flexible(
-                child: Text(title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.title)),
-            if (detail != null) ...[
-              const SizedBox(width: 10),
+            if (detail != null)
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    const gap = 10.0;
+                    final maxW = constraints.maxWidth;
+                    if (maxW <= gap) return const SizedBox.shrink();
+                    final baseStyle = DefaultTextStyle.of(context).style;
+                    final scaler = MediaQuery.textScalerOf(context);
+                    final dir = Directionality.of(context);
+                    final detailStyle =
+                        AppTypography.caption.copyWith(fontSize: 13);
+                    double measure(String text, TextStyle style) {
+                      final painter = TextPainter(
+                        text: TextSpan(
+                          text: text,
+                          style: baseStyle.merge(style),
+                        ),
+                        maxLines: 1,
+                        textDirection: dir,
+                        textScaler: scaler,
+                      )..layout();
+                      final w = painter.width;
+                      painter.dispose();
+                      return w;
+                    }
+
+                    final titleW = measure(title, AppTypography.title);
+                    final detailW = measure(detail!, detailStyle);
+                    final budget = maxW - gap;
+                    final titleChild = Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.title,
+                    );
+                    final detailChild = Text(
+                      detail!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: detailStyle,
+                    );
+                    if (titleW + detailW <= budget || titleW <= budget * 0.6) {
+                      return Row(
+                        children: [
+                          titleChild,
+                          const SizedBox(width: gap),
+                          Expanded(child: detailChild),
+                        ],
+                      );
+                    }
+                    if (detailW <= budget * 0.4) {
+                      return Row(
+                        children: [
+                          Expanded(child: titleChild),
+                          const SizedBox(width: gap),
+                          detailChild,
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(flex: 3, child: titleChild),
+                        const SizedBox(width: gap),
+                        Expanded(flex: 2, child: detailChild),
+                      ],
+                    );
+                  },
+                ),
+              )
+            else
               Expanded(
                 child: Text(
-                  detail!,
+                  title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: AppTypography.caption.copyWith(fontSize: 13),
+                  style: AppTypography.title,
                 ),
               ),
-            ] else
-              const Spacer(),
             if (trailing != null) trailing!,
             const SizedBox(width: 4),
           ],
@@ -182,7 +244,7 @@ class PrimaryButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final enabled = onPressed != null || progress != null;
     final foreground = secondary || progress != null
-        ? AppColors.textPrimary
+        ? (enabled ? AppColors.textPrimary : AppColors.textFaint)
         : AppColors.background;
     final fill = secondary || progress != null
         ? AppColors.white10
@@ -207,21 +269,28 @@ class PrimaryButton extends StatelessWidget {
               onTap: onPressed,
               child: SizedBox(
                 height: 48,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    if (icon != null) ...[
-                      Icon(icon, color: foreground, size: 22),
-                      const SizedBox(width: 6),
-                    ],
-                    Text(
-                      label,
-                      style: AppTypography.body.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: foreground,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (icon != null) ...[
+                        Icon(icon, color: foreground, size: 22),
+                        const SizedBox(width: 6),
+                      ],
+                      Flexible(
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.body.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: foreground,
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

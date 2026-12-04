@@ -48,7 +48,8 @@ class BiliAccount {
       final at = part.indexOf('=');
       if (at <= 0) continue;
       if (part.substring(0, at).trim() == name) {
-        return part.substring(at + 1).trim();
+        final value = part.substring(at + 1).trim();
+        if (value.isNotEmpty) return value;
       }
     }
     return null;
@@ -87,7 +88,29 @@ class BiliAccountStore {
   static final ValueNotifier<int> changes = ValueNotifier(0);
   static bool expired = false;
   static Future<void>? _loading;
-  static Future<void> _accountChanges = Future.value();
+  static int _revision = 0;
+  static int get revision => _revision;
+  static Future<void>? _queue;
+
+  // Apply the identity check, disk write and notification in request order.
+  // In particular, a response from the old account can arrive while a new
+  // sign-in is still saving its credentials.
+  static Future<void> _serialize(Future<void> Function() operation) async {
+    final prev = _queue;
+    final completer = Completer<void>();
+    _queue = completer.future;
+    try {
+      if (prev != null) {
+        try {
+          await prev;
+        } catch (_) {}
+      }
+      await operation();
+    } finally {
+      if (identical(_queue, completer.future)) _queue = null;
+      completer.complete();
+    }
+  }
 
   static void notifyChanged() => changes.value++;
 
@@ -107,19 +130,35 @@ class BiliAccountStore {
 
   static Future<void> _load() async {
     try {
+      await StoreFiles.documents();
+    } catch (e) {
+      debugPrint('Account not loaded: $e');
+      _loading = null;
+      return;
+    }
+    var target = _file;
+    try {
       var text = await StoreFiles.readText(_file);
       if (text == null) {
         text = await StoreFiles.readText(_oldFile);
         if (text == null) return;
-        await _moveOldFile(text);
+        target = _oldFile;
       }
       final payload = StoreFiles.unwrap(jsonDecode(text));
+      if (target == _oldFile) await _moveOldFile(text);
       expired = payload is Map && payload['expired'] == true;
       current.value = BiliAccount.fromMap(payload);
+      _revision++;
       notifyChanged();
+    } on FormatException catch (e) {
+      debugPrint('Account not loaded: $e');
+      await StoreFiles.setAside(target);
+    } on TypeError catch (e) {
+      debugPrint('Account not loaded: $e');
+      await StoreFiles.setAside(target);
     } catch (e) {
       debugPrint('Account not loaded: $e');
-      _loading = null;
+      await StoreFiles.setAside(target);
     }
   }
 
@@ -128,8 +167,9 @@ class BiliAccountStore {
   /// worse.
   static Future<void> _moveOldFile(String text) async {
     try {
-      await StoreFiles.write(
-          _file, StoreFiles.unwrap(jsonDecode(text)) as Object);
+      final Object? decoded = StoreFiles.unwrap(jsonDecode(text));
+      if (decoded == null) return;
+      await StoreFiles.write(_file, decoded);
       await StoreFiles.delete(_oldFile);
     } catch (e) {
       debugPrint('Account file not moved: $e');
@@ -142,38 +182,37 @@ class BiliAccountStore {
     return current.value?.cookies;
   }
 
-  // Apply the identity check, disk write and notification in request order.
-  // In particular, a response from the old account can arrive while a new
-  // sign-in is still saving its credentials.
-  static Future<void> _changeAccount(Future<void> Function() change) {
-    final next = _accountChanges.then((_) async {
-      await ensureLoaded();
-      await change();
-    });
-    _accountChanges = next.catchError((Object _) {});
-    return next;
-  }
-
-  static Future<void> save(BiliAccount account) => _changeAccount(() async {
+  static Future<void> save(BiliAccount account) => _serialize(() async {
+        await ensureLoaded();
         await StoreFiles.write(_file, account.toMap());
+        _revision++;
         expired = false;
         current.value = account;
         notifyChanged();
       });
 
-  static Future<void> logOut() => _changeAccount(() async {
+  static Future<void> logOut() => _serialize(() async {
+        await ensureLoaded();
         await StoreFiles.write(_file, const <String, dynamic>{});
+        _revision++;
         expired = false;
         current.value = null;
         notifyChanged();
       });
 
   /// An old request must never expire a newer login.
-  static Future<void> expire(BiliAccount account) => _changeAccount(() async {
-        if (!identical(current.value, account)) return;
-        expired = true;
-        current.value = null;
-        notifyChanged();
-        await StoreFiles.write(_file, const {'expired': true});
-      });
+  static Future<void> expire(BiliAccount account, {int? ifRevision}) {
+    final targetRevision = ifRevision ?? _revision;
+    return _serialize(() async {
+      await ensureLoaded();
+      if (_revision != targetRevision || !identical(current.value, account)) {
+        return;
+      }
+      _revision++;
+      expired = true;
+      current.value = null;
+      notifyChanged();
+      await StoreFiles.write(_file, const {'expired': true});
+    });
+  }
 }

@@ -16,8 +16,8 @@ class AppServices {
 
   static AppServices get instance {
     final services = _instance;
-    assert(services != null, 'AppServices.init was not called');
-    return services!;
+    if (services == null) throw StateError('AppServices.init was not called');
+    return services;
   }
 
   /// Called once at launch. Calling it again replaces the services with

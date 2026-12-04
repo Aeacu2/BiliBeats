@@ -24,9 +24,10 @@ void openTrack(BuildContext context, Track track, {List<Track>? queue}) {
 
 /// Plays a collection from the top, or shuffled.
 void playCollection(List<Track> tracks, {bool shuffle = false}) {
+  if (tracks.isEmpty) return;
   Haptics.medium();
   unawaited(AppServices.instance.handler.playCollection(
-    tracks,
+    List<Track>.of(tracks),
     shuffle: shuffle,
   ));
 }

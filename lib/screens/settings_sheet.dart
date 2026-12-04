@@ -36,6 +36,7 @@ class SettingsSheet extends StatefulWidget {
 class _SettingsSheetState extends State<SettingsSheet>
     with WidgetsBindingObserver {
   bool? _protected;
+  bool _busy = false;
 
   @override
   void initState() {
@@ -65,69 +66,104 @@ class _SettingsSheetState extends State<SettingsSheet>
 
   /// The library as text on the clipboard, to paste on another device.
   Future<void> _export() async {
-    final messenger = ScaffoldMessenger.of(context);
-    final navigator = Navigator.of(context);
-    final snapshot = await LibraryTransfer.snapshot();
-    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-    if (snapshot.tracks.isEmpty) {
-      showAppSnackBar(messenger, message: '没有可导出的在线歌曲');
-      return;
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final messenger = ScaffoldMessenger.of(context);
+      final navigator = Navigator.of(context);
+      final snapshot = await LibraryTransfer.snapshot();
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (snapshot.tracks.isEmpty) {
+        showAppToast(context, message: '没有可导出的在线歌曲');
+        return;
+      }
+      final text = await compute(LibraryTransfer.encode, snapshot);
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      await Clipboard.setData(ClipboardData(text: text));
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final under = navigator.context;
+      navigator.pop();
+      if (under.mounted) {
+        showAppSnackBar(messenger,
+            message: '已复制 ${snapshot.tracks.length} 首，在另一台设备上导入');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      } else {
+        _busy = false;
+      }
     }
-    final text = await compute(LibraryTransfer.encode, snapshot);
-    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-    await Clipboard.setData(ClipboardData(text: text));
-    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-    navigator.pop();
-    showAppSnackBar(messenger,
-        message: '已复制 ${snapshot.tracks.length} 首，在另一台设备上导入');
   }
 
   Future<void> _import() async {
-    final messenger = ScaffoldMessenger.of(context);
-    final navigator = Navigator.of(context);
-    final pasted = await Clipboard.getData(Clipboard.kTextPlain);
-    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-    final snapshot = await compute(LibraryTransfer.decode, pasted?.text ?? '');
-    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-    if (snapshot == null) {
-      showAppSnackBar(messenger, message: '先在另一台设备上导出并复制');
-      return;
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final messenger = ScaffoldMessenger.of(context);
+      final navigator = Navigator.of(context);
+      final pasted = await Clipboard.getData(Clipboard.kTextPlain);
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final snapshot =
+          await compute(LibraryTransfer.decode, pasted?.text ?? '');
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (snapshot == null) {
+        showAppToast(context, message: '先在另一台设备上导出并复制');
+        return;
+      }
+      final under = navigator.context;
+      if (!under.mounted) return;
+      navigator.pop();
+      final confirmed = await showAppSheet<bool>(
+        under,
+        builder: (context) => _ImportConfirm(snapshot: snapshot),
+      );
+      if (confirmed != true) return;
+      final result = await LibraryTransfer.import(snapshot);
+      if (!messenger.mounted) return;
+      showAppSnackBar(messenger,
+          message:
+              result.queued == 0 ? '歌曲都已在资料库中' : '正在下载 ${result.queued} 首');
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      } else {
+        _busy = false;
+      }
     }
-    final under = navigator.context;
-    if (!under.mounted) return;
-    navigator.pop();
-    final confirmed = await showAppSheet<bool>(
-      under,
-      builder: (context) => _ImportConfirm(snapshot: snapshot),
-    );
-    if (confirmed != true) return;
-    final result = await LibraryTransfer.import(snapshot);
-    if (!messenger.mounted) return;
-    showAppSnackBar(messenger,
-        message: result.queued == 0 ? '歌曲都已在资料库中' : '正在下载 ${result.queued} 首');
   }
 
   /// Audio files from the phone's storage, kept like downloads.
   Future<void> _importLocal() async {
-    final messenger = ScaffoldMessenger.of(context);
-    final LocalImport? result;
+    if (_busy) return;
+    setState(() => _busy = true);
     try {
-      result = await LocalSongs.pick();
-    } catch (e) {
-      showAppSnackBar(messenger, message: '无法导入');
-      return;
+      final LocalImport? result;
+      try {
+        result = await LocalSongs.pick();
+      } catch (e) {
+        if (mounted) showAppToast(context, message: '无法导入');
+        return;
+      }
+      if (!mounted) return;
+      if (result == null) {
+        showAppToast(context, message: '没有可以选择文件的应用');
+        return;
+      }
+      final added = result.added.length;
+      final message = [
+        if (added > 0) '已导入 $added 首',
+        if (result.existing.isNotEmpty) '${result.existing.length} 首已在资料库中',
+        if (result.failed > 0) '${result.failed} 个文件无法导入',
+      ].join('，');
+      if (message.isNotEmpty) showAppToast(context, message: message);
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      } else {
+        _busy = false;
+      }
     }
-    if (result == null) {
-      showAppSnackBar(messenger, message: '没有可以选择文件的应用');
-      return;
-    }
-    final added = result.added.length;
-    final message = [
-      if (added > 0) '已导入 $added 首',
-      if (result.existing.isNotEmpty) '${result.existing.length} 首已在资料库中',
-      if (result.failed > 0) '${result.failed} 个文件无法导入',
-    ].join('，');
-    if (message.isNotEmpty) showAppSnackBar(messenger, message: message);
   }
 
   @override
@@ -198,13 +234,16 @@ class _SettingsSheetState extends State<SettingsSheet>
             trailing: const Icon(Icons.chevron_right_rounded,
                 color: AppColors.textFaint),
             onTap: () async {
-              final messenger = ScaffoldMessenger.of(context);
               if (!await AudioFolder.open()) {
                 final folder = await AudioFolder.path;
-                showAppSnackBar(messenger,
+                if (context.mounted) {
+                  showAppToast(
+                    context,
                     message: Platform.isMacOS
                         ? '音频目录: $folder'
-                        : '在系统「文件」App 的侧栏中打开 BiliBeats');
+                        : '在系统「文件」App 的侧栏中打开 BiliBeats',
+                  );
+                }
               }
             },
           ),
@@ -212,17 +251,17 @@ class _SettingsSheetState extends State<SettingsSheet>
           SheetAction(
             icon: Icons.audio_file_outlined,
             label: '导入本地歌曲',
-            onTap: _importLocal,
+            onTap: _busy ? null : _importLocal,
           ),
         SheetAction(
           icon: Icons.ios_share_rounded,
           label: '导出资料库',
-          onTap: _export,
+          onTap: _busy ? null : _export,
         ),
         SheetAction(
           icon: Icons.content_paste_go_rounded,
           label: '导入资料库',
-          onTap: _import,
+          onTap: _busy ? null : _import,
         ),
         // Optional: everything works without it; logged in, subtitles
         // help with names, lyrics and trims, and favourites can be
@@ -252,10 +291,12 @@ class _SettingsSheetState extends State<SettingsSheet>
           icon: Icons.history_rounded,
           label: '清除搜索记录',
           onTap: () async {
+            final navigator = Navigator.of(context);
+            final under = navigator.context;
             final messenger = ScaffoldMessenger.of(context);
-            Navigator.of(context).pop();
+            navigator.pop();
             await AppServices.instance.onlineSearch.clearHistory();
-            showAppSnackBar(messenger, message: '已清除');
+            if (under.mounted) showAppSnackBar(messenger, message: '已清除');
           },
         ),
         // Only once something went wrong: for a bug report.
@@ -267,12 +308,14 @@ class _SettingsSheetState extends State<SettingsSheet>
                   icon: Icons.bug_report_outlined,
                   label: '复制错误日志',
                   onTap: () async {
+                    final navigator = Navigator.of(context);
+                    final under = navigator.context;
                     final messenger = ScaffoldMessenger.of(context);
-                    Navigator.of(context).pop();
+                    navigator.pop();
                     await ErrorLog.copyAndClear(
                       (text) => Clipboard.setData(ClipboardData(text: text)),
                     );
-                    if (messenger.mounted) {
+                    if (under.mounted && messenger.mounted) {
                       showAppSnackBar(messenger, message: '已复制，可粘贴到反馈中');
                     }
                   },

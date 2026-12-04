@@ -27,10 +27,14 @@ class Trim {
     if (map is! Map) return null;
     final s = map['s'];
     final e = map['e'];
-    if (s is! int || (e != null && e is! int)) return null;
+    if (s is! int) return null;
+    if (e != null && e is! int) return null;
+    if (s < 0) return null;
+    final endMs = e is int ? e : null;
+    if (endMs != null && endMs <= s) return null;
     final trim = Trim(
       start: Duration(milliseconds: s),
-      end: e == null ? null : Duration(milliseconds: e as int),
+      end: endMs == null ? null : Duration(milliseconds: endMs),
     );
     return trim.isEmpty ? null : trim;
   }
@@ -52,7 +56,10 @@ class TrimStore {
   static const String _file = 'bilibeat_trims.json';
 
   static final Map<String, Trim> _trims = {};
+  static final Set<String> _clearedBeforeLoad = {};
+  static final Set<String> _clearedOnDisk = {};
   static Future<void>? _loading;
+  static Future<void>? _writeChain;
 
   /// The file has been read (or found absent); until then a save could
   /// drop the trims in it.
@@ -62,6 +69,19 @@ class TrimStore {
   static final ValueNotifier<int> changes = ValueNotifier(0);
 
   static Future<void> ensureLoaded() => _loading ??= _load();
+
+  static Future<T> _serialized<T>(Future<T> Function() action) async {
+    final previous = _writeChain;
+    final completer = Completer<void>();
+    _writeChain = completer.future;
+    try {
+      if (previous != null) await previous;
+      return await action();
+    } finally {
+      if (identical(_writeChain, completer.future)) _writeChain = null;
+      completer.complete();
+    }
+  }
 
   static Future<void> _load() async {
     final String? text;
@@ -74,18 +94,34 @@ class TrimStore {
       return;
     }
     _loaded = true;
-    if (text == null) return;
+    if (text == null) {
+      _clearedBeforeLoad.clear();
+      return;
+    }
     try {
       final payload = StoreFiles.unwrap(jsonDecode(text));
-      if (payload is! Map) return;
+      if (payload is! Map) {
+        _clearedBeforeLoad.clear();
+        return;
+      }
       final loaded = {
         for (final e in payload.entries)
           if (Trim.fromMap(e.value) case final trim?) '${e.key}': trim,
       };
-      _trims.addAll(loaded);
-      changes.value++;
+      for (final id in _clearedBeforeLoad) {
+        if (loaded.containsKey(id)) _clearedOnDisk.add(id);
+      }
+      // Anything set or cleared while loading is newer than the file.
+      final merged = {...loaded, ..._trims}
+        ..removeWhere((id, _) => _clearedBeforeLoad.contains(id));
+      _trims
+        ..clear()
+        ..addAll(merged);
+      _clearedBeforeLoad.clear();
+      if (_trims.isNotEmpty) changes.value++;
     } catch (e) {
       debugPrint('TrimStore load skipped: $e');
+      _clearedBeforeLoad.clear();
       await StoreFiles.setAside(_file);
     }
   }
@@ -93,24 +129,48 @@ class TrimStore {
   static Trim? of(String trackId) => _trims[trackId];
 
   /// Sets (or, with null or an empty trim, clears) [trackId]'s trim.
-  static Future<void> set(String trackId, Trim? trim) async {
-    await ensureLoaded();
-    if (!_loaded) throw StateError('trims not loaded');
-    if (trim == null || trim.isEmpty) {
-      if (_trims.remove(trackId) == null) return;
-    } else {
-      if (_trims[trackId] == trim) return;
-      _trims[trackId] = trim;
-    }
-    changes.value++;
-    await StoreFiles.write(
-        _file, {for (final e in _trims.entries) e.key: e.value.toMap()});
+  static Future<void> set(String trackId, Trim? trim) {
+    final clearing = trim == null || trim.isEmpty;
+    if (!_loaded && clearing) _clearedBeforeLoad.add(trackId);
+    return _serialized(() async {
+      await ensureLoaded();
+      if (!_loaded) throw StateError('trims not loaded');
+      final wasClearedOnDisk = _clearedOnDisk.remove(trackId);
+      final previous = _trims[trackId];
+      if (clearing) {
+        if (previous == null && !wasClearedOnDisk) return;
+      } else {
+        if (previous == trim) return;
+      }
+      final next = Map<String, Trim>.of(_trims);
+      if (clearing) {
+        next.remove(trackId);
+      } else {
+        next[trackId] = trim;
+      }
+      try {
+        await StoreFiles.write(
+            _file, {for (final e in next.entries) e.key: e.value.toMap()});
+      } catch (_) {
+        if (wasClearedOnDisk) _clearedOnDisk.add(trackId);
+        rethrow;
+      }
+      if (clearing) {
+        _trims.remove(trackId);
+      } else {
+        _trims[trackId] = trim;
+      }
+      changes.value++;
+    });
   }
 
   @visibleForTesting
   static void reset() {
     _trims.clear();
+    _clearedBeforeLoad.clear();
+    _clearedOnDisk.clear();
     _loading = null;
     _loaded = false;
+    _writeChain = null;
   }
 }

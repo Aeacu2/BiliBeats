@@ -36,6 +36,13 @@ class MiniPlayer extends StatelessWidget {
   static const BorderRadius cardRadius =
       BorderRadius.all(Radius.circular(AppRadius.lg));
 
+  static EdgeInsets cardPadding(double bottomInset) => EdgeInsets.fromLTRB(
+        _gutter,
+        0,
+        _gutter,
+        bottomInset > 0 ? bottomInset : _gutter,
+      );
+
   @override
   Widget build(BuildContext context) {
     final inset = MediaQuery.paddingOf(context).bottom;
@@ -60,12 +67,7 @@ class MiniPlayer extends StatelessWidget {
           child: !visible
               ? SizedBox(width: double.infinity, height: inset)
               : Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    _gutter,
-                    0,
-                    _gutter,
-                    inset > 0 ? inset : _gutter,
-                  ),
+                  padding: cardPadding(inset),
                   child: DecoratedBox(
                     decoration: const BoxDecoration(
                       borderRadius: cardRadius,
@@ -241,7 +243,13 @@ class MiniPlayer extends StatelessWidget {
           left: 0,
           right: 0,
           bottom: 0,
-          child: IgnorePointer(child: _Progress(handler: handler)),
+          child: IgnorePointer(
+            child: _Progress(
+              key: ValueKey(track.id),
+              handler: handler,
+              initialPosition: handler.position,
+            ),
+          ),
         ),
       ],
     );
@@ -266,26 +274,51 @@ class MiniPlayer extends StatelessWidget {
   }
 }
 
-class _Progress extends StatelessWidget {
+class _Progress extends StatefulWidget {
   final BiliBeatsAudioHandler handler;
+  final Duration initialPosition;
 
-  const _Progress({required this.handler});
+  const _Progress({
+    super.key,
+    required this.handler,
+    required this.initialPosition,
+  });
+
+  @override
+  State<_Progress> createState() => _ProgressState();
+}
+
+class _ProgressState extends State<_Progress> {
+  late Listenable _meta = Listenable.merge([
+    widget.handler.durationNotifier,
+    TrimStore.changes,
+  ]);
+
+  @override
+  void didUpdateWidget(covariant _Progress oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.handler != widget.handler) {
+      _meta = Listenable.merge([
+        widget.handler.durationNotifier,
+        TrimStore.changes,
+      ]);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<Duration>(
-      stream: handler.positionStream,
-      initialData: handler.position,
-      builder: (context, snapshot) {
-        return ListenableBuilder(
-          listenable:
-              Listenable.merge([handler.durationNotifier, TrimStore.changes]),
-          builder: (context, _) {
-            final id = handler.nowPlaying.value?.id;
-            final trim = id == null ? null : TrimStore.of(id);
-            final span = trimmedSpan(handler.durationNotifier.value,
-                start: trim?.start ?? Duration.zero, end: trim?.end);
-            final total = (span.end - span.start).inMilliseconds;
+    return ListenableBuilder(
+      listenable: _meta,
+      builder: (context, _) {
+        final id = widget.handler.nowPlaying.value?.id;
+        final trim = id == null ? null : TrimStore.of(id);
+        final span = trimmedSpan(widget.handler.durationNotifier.value,
+            start: trim?.start ?? Duration.zero, end: trim?.end);
+        final total = (span.end - span.start).inMilliseconds;
+        return StreamBuilder<Duration>(
+          stream: widget.handler.positionStream,
+          initialData: widget.initialPosition,
+          builder: (context, snapshot) {
             final position = (snapshot.data ?? Duration.zero) - span.start;
             final fraction = total <= 0
                 ? 0.0

@@ -1,8 +1,11 @@
 /// `mm:ss`, or `h:mm:ss` once the duration reaches an hour.
 String formatDuration(Duration d) {
-  final minutes = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-  final seconds = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-  return d.inHours > 0 ? '${d.inHours}:$minutes:$seconds' : '$minutes:$seconds';
+  final clamped = d.isNegative ? Duration.zero : d;
+  final minutes = clamped.inMinutes.remainder(60).toString().padLeft(2, '0');
+  final seconds = clamped.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return clamped.inHours > 0
+      ? '${clamped.inHours}:$minutes:$seconds'
+      : '$minutes:$seconds';
 }
 
 /// Human-readable byte size (`500 B`, `1.2 MB`, `3.5 GB`).

@@ -55,7 +55,16 @@ class LibraryController extends ChangeNotifier {
   List<DownloadTask> _active = const [];
   int _failedCount = 0;
   bool _loaded = false;
+  bool _disposed = false;
+  int _reloadSeq = 0;
+  int _recentSeq = 0;
+  int _recentAppliedSeq = 0;
+  bool _sortChosen = false;
   LibrarySort _sort = LibrarySort.recent;
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
 
   /// Downloaded tracks, most recently downloaded first.
   List<Track> get downloaded => _downloaded;
@@ -252,55 +261,135 @@ class LibraryController extends ChangeNotifier {
   }
 
   Future<void> setSort(LibrarySort sort) async {
+    _sortChosen = true;
     if (sort == _sort) return;
     _sort = sort;
-    notifyListeners();
+    _notify();
     await Prefs.set('librarySort', sort.name);
   }
 
   Future<void> _loadSort() async {
     final saved = await Prefs.get('librarySort');
+    if (_disposed || _sortChosen) return;
     final match = LibrarySort.values.where((s) => s.name == saved);
     if (match.isNotEmpty && match.first != _sort) {
       _sort = match.first;
-      notifyListeners();
+      _notify();
     }
   }
 
+  static bool _sameTrackInstances(List<Track> a, List<Track> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
+  static bool _samePlaylists(List<Playlist> a, List<Playlist> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id ||
+          a[i].name != b[i].name ||
+          a[i].coverUrl != b[i].coverUrl ||
+          !_sameTrackInstances(a[i].tracks, b[i].tracks)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _samePlays(Map<String, PlayStat> a, Map<String, PlayStat> b) {
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      final other = b[entry.key];
+      if (other == null ||
+          other.count != entry.value.count ||
+          other.last != entry.value.last) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<void> reload() async {
+    final seq = ++_reloadSeq;
+    final recentSeq = ++_recentSeq;
     final results = await Future.wait([
       DatabaseService.getDownloadedTracks(),
       DatabaseService.getPlaylists(),
       DatabaseService.getRecentlyPlayed(),
       DatabaseService.getPlayStats(),
     ]);
+    if (_disposed || seq != _reloadSeq) return;
+
     final known = _downloadedIds;
     final downloaded = results[0] as List<Track>;
     // Most events (a favourite, a playlist) leave the downloads as they
     // were: keeping the same list keeps the sort and artist work done on it.
-    var same = downloaded.length == _downloaded.length;
-    for (var i = 0; same && i < downloaded.length; i++) {
-      same = identical(downloaded[i], _downloaded[i]);
-    }
-    if (!same) {
+    final downloadsChanged = !_sameTrackInstances(_downloaded, downloaded);
+    if (downloadsChanged) {
       _downloaded = List.unmodifiable(downloaded);
       _downloadedIds = {for (final t in _downloaded) t.id};
       _teachArtists();
     }
-    if (_loaded) {
+    final wasLoaded = _loaded;
+    if (wasLoaded) {
       // A song that just arrived gets its real name looked up.
       for (final track in _downloaded) {
         if (!known.contains(track.id)) TrackNaming.autoName(track);
       }
     }
-    _playlists = List.unmodifiable(results[1] as List<Playlist>);
-    _favoriteIds = {...?favorites?.tracks.map((t) => t.id)};
-    _recent = List.unmodifiable(results[2] as List<Track>);
-    _plays = results[3] as Map<String, PlayStat>;
-    _active = DownloadManager.instance.activeTasks;
-    _failedCount = DownloadManager.instance.failedTasks.length;
+
+    final playlists = List<Playlist>.unmodifiable([
+      for (final p in results[1] as List<Playlist>)
+        Playlist(
+          id: p.id,
+          name: p.name,
+          coverUrl: p.coverUrl,
+          tracks: p.tracks,
+        ),
+    ]);
+    final playlistsChanged = !_samePlaylists(_playlists, playlists);
+    if (playlistsChanged) {
+      _playlists = playlists;
+      _favoriteIds = {...?favorites?.tracks.map((t) => t.id)};
+    }
+
+    var recentChanged = false;
+    var playsChanged = false;
+    if (recentSeq > _recentAppliedSeq) {
+      _recentAppliedSeq = recentSeq;
+      final recent = results[2] as List<Track>;
+      recentChanged = !_sameTrackInstances(_recent, recent);
+      if (recentChanged) _recent = List.unmodifiable(recent);
+
+      final plays = results[3] as Map<String, PlayStat>;
+      playsChanged = !_samePlays(_plays, plays);
+      if (playsChanged) _plays = plays;
+    }
+
+    final active = DownloadManager.instance.activeTasks;
+    final failed = DownloadManager.instance.failedTasks.length;
+    final activeChanged = !setEquals(
+          {for (final t in active) t.track.id},
+          {for (final t in _active) t.track.id},
+        ) ||
+        failed != _failedCount;
+    if (activeChanged) {
+      _active = active;
+      _failedCount = failed;
+    }
+
     _loaded = true;
-    notifyListeners();
+    if (!wasLoaded ||
+        downloadsChanged ||
+        playlistsChanged ||
+        recentChanged ||
+        playsChanged ||
+        activeChanged) {
+      _notify();
+    }
   }
 
   Set<String> _taught = const {};
@@ -321,14 +410,23 @@ class LibraryController extends ChangeNotifier {
   }
 
   Future<void> _loadRecent() async {
-    _recent = List.unmodifiable(await DatabaseService.getRecentlyPlayed());
-    _plays = await DatabaseService.getPlayStats();
-    notifyListeners();
+    final seq = ++_recentSeq;
+    final recent = await DatabaseService.getRecentlyPlayed();
+    final plays = await DatabaseService.getPlayStats();
+    if (_disposed || seq <= _recentAppliedSeq) return;
+    _recentAppliedSeq = seq;
+    final recentChanged = !_sameTrackInstances(_recent, recent);
+    final playsChanged = !_samePlays(_plays, plays);
+    if (!recentChanged && !playsChanged) return;
+    if (recentChanged) _recent = List.unmodifiable(recent);
+    if (playsChanged) _plays = plays;
+    _notify();
   }
 
   /// Progress ticks arrive every 64 KiB; only membership changes matter here
   /// (rows draw their own rings).
   void _onDownloads() {
+    if (_disposed) return;
     final active = DownloadManager.instance.activeTasks;
     final failed = DownloadManager.instance.failedTasks.length;
     final sameIds = setEquals(
@@ -338,14 +436,18 @@ class LibraryController extends ChangeNotifier {
     if (sameIds && failed == _failedCount) return;
     _active = active;
     _failedCount = failed;
-    notifyListeners();
+    _notify();
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    ++_reloadSeq;
+    ++_recentSeq;
     for (final sub in _subs) {
       unawaited(sub.cancel());
     }
+    _subs.clear();
     super.dispose();
   }
 }

@@ -129,9 +129,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   }
 
   void _exitSearch() {
+    final clearedByText = _searchText.text.isNotEmpty;
     _searchText.clear();
     _searchFocus.unfocus();
-    _services.onlineSearch.clear();
+    if (!clearedByText) _services.onlineSearch.clear();
     setState(() => _searchActive = false);
   }
 

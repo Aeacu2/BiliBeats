@@ -13,6 +13,7 @@ import '../theme/app_theme.dart';
 import '../theme/haptics.dart';
 import '../utils/format.dart';
 import 'empty_state.dart';
+import 'delete_download.dart';
 import 'sheet.dart';
 import 'song_tile.dart';
 import 'track_download_button.dart';
@@ -45,6 +46,7 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
   List<FailedDownload> _failed = [];
   StreamSubscription<String>? _dlSub;
   StreamSubscription<void>? _libSub;
+  int _refreshSeq = 0;
 
   @override
   void initState() {
@@ -63,6 +65,7 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
 
   @override
   void dispose() {
+    ++_refreshSeq;
     ImportDownloadQueue.status.removeListener(_queueChanged);
     _dlSub?.cancel();
     _libSub?.cancel();
@@ -90,9 +93,10 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
   }
 
   Future<void> _refreshLibrary() async {
+    final seq = ++_refreshSeq;
     final downloaded = await DatabaseService.getDownloadedTracks();
     final sizes = await AudioDownloadService.storageBreakdown();
-    if (!mounted) return;
+    if (!mounted || seq != _refreshSeq) return;
     setState(() {
       _downloaded = downloaded;
       _sizes = sizes;
@@ -100,14 +104,7 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
   }
 
   Future<void> _remove(Track track) async {
-    if (!await confirmAction(
-      context,
-      title: '删除「${track.title}」的下载？',
-      confirm: '删除',
-    )) {
-      return;
-    }
-    await DatabaseService.removeDownloadedTrack(track);
+    await deleteDownload(context, track);
   }
 
   @override

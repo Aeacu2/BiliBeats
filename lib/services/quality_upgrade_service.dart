@@ -33,7 +33,10 @@ enum QualityScanState { idle, scanning, finished, stopped }
 
 /// Owns a scan independently of the sheet displaying it.
 class QualityScanController extends ChangeNotifier {
-  QualityScanController({this.scan = QualityUpgradeService.scanAll});
+  QualityScanController({
+    this.scan = QualityUpgradeService.scanAll,
+    this.upgrade = QualityUpgradeService.upgrade,
+  });
 
   static final instance = QualityScanController();
 
@@ -41,52 +44,152 @@ class QualityScanController extends ChangeNotifier {
     void Function(int, int)? onProgress,
     bool Function()? isCancelled,
   }) scan;
+  final Future<void> Function(QualityUpgradeCandidate candidate) upgrade;
+
   QualityScanState state = QualityScanState.idle;
   int scanned = 0;
   int total = 0;
   List<QualityUpgradeCandidate> candidates = [];
   int _generation = 0;
+  bool _disposed = false;
+  final Set<String> _upgradingIds = {};
+  bool _upgradingAll = false;
+  ({int upgraded, int failed})? _lastUpgradeSummary;
+  Future<({int upgraded, int failed})>? _batchUpgrade;
+
+  Set<String> get upgradingIds => Set.unmodifiable(_upgradingIds);
+  bool isUpgrading(String id) => _upgradingIds.contains(id);
+  bool get upgradingAll => _upgradingAll;
+  ({int upgraded, int failed})? get lastUpgradeSummary => _lastUpgradeSummary;
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
 
   Future<void> start() async {
-    if (state == QualityScanState.scanning) return;
+    if (_disposed || state == QualityScanState.scanning) return;
     final generation = ++_generation;
     state = QualityScanState.scanning;
     scanned = total = 0;
     candidates = [];
-    notifyListeners();
+    _lastUpgradeSummary = null;
+    _notify();
     try {
       await BiliAccountStore.ensureLoaded();
-      if (generation != _generation) return;
+      if (_disposed || generation != _generation) return;
       final results = await scan(
         onProgress: (current, count) {
-          if (generation != _generation) return;
+          if (_disposed || generation != _generation) return;
           scanned = current;
           total = count;
-          notifyListeners();
+          _notify();
         },
-        isCancelled: () => generation != _generation,
+        isCancelled: () => _disposed || generation != _generation,
       );
-      if (generation != _generation) return;
+      if (_disposed || generation != _generation) return;
       candidates = results;
       state = QualityScanState.finished;
     } catch (e) {
-      if (generation != _generation) return;
+      if (_disposed || generation != _generation) return;
       debugPrint('Quality scan failed: $e');
       state = QualityScanState.stopped;
     }
-    notifyListeners();
+    _notify();
   }
 
   void stop() {
-    if (state != QualityScanState.scanning) return;
+    if (_disposed || state != QualityScanState.scanning) return;
     _generation++;
     state = QualityScanState.stopped;
-    notifyListeners();
+    _notify();
   }
 
   void remove(String id) {
+    if (_disposed) return;
     candidates = candidates.where((c) => c.track.id != id).toList();
-    notifyListeners();
+    _notify();
+  }
+
+  /// Upgrades one [candidate], removing it from [candidates] only when the
+  /// upgraded file is verified on disk. Skips concurrent duplicates and
+  /// rethrows failures so the caller can surface them.
+  Future<void> upgradeTrack(QualityUpgradeCandidate candidate) async {
+    final id = candidate.track.id;
+    if (_disposed || _upgradingIds.contains(id)) return;
+    _upgradingIds.add(id);
+    _notify();
+    try {
+      await upgrade(candidate);
+      if (_disposed) return;
+      candidates = candidates.where((c) => c.track.id != id).toList();
+    } finally {
+      _upgradingIds.remove(id);
+      _notify();
+    }
+  }
+
+  /// Upgrades all current [candidates] sequentially, skipping any track
+  /// already upgrading, removing each candidate as it succeeds and keeping
+  /// failed ones.
+  Future<({int upgraded, int failed})> upgradeAllCandidates() {
+    if (_disposed) return Future.value((upgraded: 0, failed: 0));
+    final running = _batchUpgrade;
+    if (running != null) return running;
+    final fut = _runUpgradeAll().whenComplete(() {
+      _batchUpgrade = null;
+    });
+    return _batchUpgrade = fut;
+  }
+
+  Future<({int upgraded, int failed})> _runUpgradeAll() async {
+    if (_disposed) return (upgraded: 0, failed: 0);
+    final toUpgrade = List<QualityUpgradeCandidate>.from(candidates);
+    if (toUpgrade.isEmpty) {
+      const summary = (upgraded: 0, failed: 0);
+      _lastUpgradeSummary = summary;
+      _notify();
+      return summary;
+    }
+    _upgradingAll = true;
+    _lastUpgradeSummary = null;
+    _notify();
+    var upgraded = 0;
+    var failed = 0;
+    try {
+      for (final candidate in toUpgrade) {
+        if (_disposed) break;
+        final id = candidate.track.id;
+        if (!candidates.any((c) => c.track.id == id)) continue;
+        if (_upgradingIds.contains(id)) continue;
+        _upgradingIds.add(id);
+        _notify();
+        try {
+          await upgrade(candidate);
+          if (_disposed) break;
+          candidates = candidates.where((c) => c.track.id != id).toList();
+          upgraded++;
+        } catch (e) {
+          debugPrint('Quality upgrade failed for $id: $e');
+          failed++;
+        } finally {
+          _upgradingIds.remove(id);
+          _notify();
+        }
+      }
+    } finally {
+      _upgradingAll = false;
+      final summary = (upgraded: upgraded, failed: failed);
+      _lastUpgradeSummary = summary;
+      _notify();
+    }
+    return (upgraded: upgraded, failed: failed);
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _generation++;
+    super.dispose();
   }
 }
 
@@ -107,10 +210,15 @@ class QualityUpgradeService {
 
   static Future<({int id, String label})?> _readQuality(String trackId) async {
     final info = await AudioDownloadService.qualityInfo(trackId);
-    final id = info?['qualityId'];
-    if (id is! int || qualityRank(id) == 0) return null;
-    final label = info?['quality'];
-    return (id: id, label: label is String ? label : '未知');
+    final rawId = info?['qualityId'];
+    final id = rawId is num ? rawId.toInt() : null;
+    if (id == null || qualityRank(id) == 0) return null;
+    final rawLabel = info?['quality'];
+    final label = rawLabel?.toString().trim();
+    return (
+      id: id,
+      label: label == null || label.isEmpty ? '未知' : label,
+    );
   }
 
   static Future<QualityUpgradeCandidate?> _checkRemote(
@@ -171,7 +279,10 @@ class QualityUpgradeService {
       try {
         final quality = await _readQuality(track.id);
         if (isCancelled?.call() == true) break;
-        if (quality != null && qualityRank(quality.id) >= 500) continue;
+        if (quality != null && qualityRank(quality.id) >= 500) {
+          // Already at Hi-Res; skip network check and rate-limit delay.
+          continue;
+        }
         final candidate = await _checkRemote(track, quality);
         if (candidate != null) {
           candidates.add(candidate);
@@ -197,7 +308,13 @@ class QualityUpgradeService {
       throw StateError('下载失败，请在下载管理中重试');
     }
     final after = await AudioDownloadService.qualityInfo(candidate.track.id);
-    if (after == null || after['updatedAt'] == before?['updatedAt']) {
+    final afterQualityId = (after?['qualityId'] as num?)?.toInt() ?? 0;
+    final beforeQualityId = (before?['qualityId'] as num?)?.toInt() ?? 0;
+    if (after == null ||
+        qualityRank(afterQualityId) < qualityRank(candidate.targetQualityId) ||
+        (before != null &&
+            after['updatedAt'] == before['updatedAt'] &&
+            afterQualityId == beforeQualityId)) {
       throw StateError('下载未完成');
     }
   }

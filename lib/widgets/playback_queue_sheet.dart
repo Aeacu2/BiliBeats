@@ -51,12 +51,16 @@ class _PlaybackQueueSheetState extends State<PlaybackQueueSheet> {
   }
 
   Future<void> _select(String trackId) async {
-    final messenger = ScaffoldMessenger.of(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
     try {
       await _handler.selectQueueTrack(trackId);
     } catch (error, stack) {
       debugPrint('Queue selection failed: $error\n$stack');
-      showAppSnackBar(messenger, message: '暂时无法切换，请重试');
+      if (mounted) {
+        showAppToast(context, message: '暂时无法切换，请重试');
+      } else if (messenger != null && messenger.mounted) {
+        showAppSnackBar(messenger, message: '暂时无法切换，请重试');
+      }
     }
   }
 

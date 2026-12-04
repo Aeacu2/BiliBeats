@@ -22,15 +22,25 @@ class EncodedJson {
 class StoreFiles {
   StoreFiles._();
 
-  /// Cached documents directory. The path is fixed for the lifetime of the
-  /// app, yet every persist used to re-fetch it across the platform channel.
-  static String? _docsPath;
+  /// Cached documents directory lookup. The path is fixed for the lifetime of
+  /// the app; caching the future deduplicates concurrent calls, and clearing it
+  /// on failure lets a later call retry.
+  static Future<String>? _docsFuture;
 
-  static Future<String> documents() async {
-    final cached = _docsPath;
-    if (cached != null) return cached;
+  static Future<String> documents() {
+    final existing = _docsFuture;
+    if (existing != null) return existing;
+    late final Future<String> fut;
+    fut = _loadDocuments().catchError((Object e, StackTrace st) {
+      if (identical(_docsFuture, fut)) _docsFuture = null;
+      Error.throwWithStackTrace(e, st);
+    });
+    return _docsFuture = fut;
+  }
+
+  static Future<String> _loadDocuments() async {
     final docs = await getApplicationDocumentsDirectory();
-    return _docsPath = docs.path;
+    return docs.path;
   }
 
   /// `<documents>/[name]`.
@@ -54,7 +64,7 @@ class StoreFiles {
   /// starts empty rather than overwrite it. With [offThread], [parse] runs
   /// in a background isolate (it must then be top-level or static).
   static Future<R?> load<R>(String name, R Function(String text) parse,
-      {bool offThread = false}) async {
+      {bool offThread = false, void Function(Object error)? onError}) async {
     final String path;
     try {
       path = await pathOf(name);
@@ -69,6 +79,7 @@ class StoreFiles {
       return offThread ? await _parseOffThread(parse, text) : parse(text);
     } catch (e) {
       debugPrint('StoreFiles: $name not loaded: $e');
+      onError?.call(e);
       await _setAside(path);
       return null;
     }
@@ -164,22 +175,25 @@ class StoreFiles {
 
   static Future<void> _writeSnapshot(
       String name, Object Function() encodeSnapshot) async {
-    final path = await pathOf(name);
+    final docs = await documents();
+    final path = '$docs/$name';
     if (_protectedPaths.contains(path)) {
       throw FileSystemException('Unreadable file could not be preserved', path);
     }
     final slash = name.lastIndexOf('/');
-    if (slash > 0) {
-      await Directory('${await documents()}/${name.substring(0, slash)}')
-          .create(recursive: true);
-    }
-    await _writeAtomically(path, encodeSnapshot);
+    final parentDir = slash > 0 ? '$docs/${name.substring(0, slash)}' : null;
+    await _writeAtomically(
+      path,
+      () => _envelope(encodeSnapshot()),
+      parentDir: parentDir,
+    );
   }
 
   /// Deletes `<documents>/[name]`, if it is there.
   static Future<void> delete(String name) async {
-    final file = File(await pathOf(name));
-    if (await file.exists()) await file.delete();
+    final docs = await documents();
+    final path = '$docs/$name';
+    await _deleteAtomically(path);
   }
 
   /// [write], with a failure reported to the listener ([saveFailures])
@@ -210,45 +224,129 @@ class StoreFiles {
   /// skipped: the newer one carries its changes too, and its outcome is
   /// this one's. A burst (naming a library, dragging a playlist) then
   /// rewrites each file once, not once per change.
-  static Future<void> _writeAtomically(
-      String path, Object Function() encodeSnapshot) {
+  static Future<void> _enqueueRootIo(
+    String path,
+    Future<void> Function(int ticket) op,
+  ) {
     final ticket = _writeTickets[path] = (_writeTickets[path] ?? 0) + 1;
-    return _newestWrites[path] = _writeQueued(path, encodeSnapshot, ticket);
+    final callerCompleter = Completer<void>();
+    final io = IOOverrides.current;
+    Zone.root.run(() {
+      final rootFuture = _newestWrites[path] = io == null
+          ? op(ticket)
+          : IOOverrides.runWithIOOverrides(() => op(ticket), io);
+      rootFuture.then(
+        (_) {
+          if (!callerCompleter.isCompleted) callerCompleter.complete();
+        },
+        onError: (Object e, StackTrace st) {
+          if (!callerCompleter.isCompleted) {
+            callerCompleter.completeError(e, st);
+          }
+        },
+      );
+    });
+    return callerCompleter.future;
   }
+
+  static Future<void> _writeAtomically(
+          String path, Object Function() encodeSnapshot,
+          {String? parentDir}) =>
+      _enqueueRootIo(
+        path,
+        (ticket) =>
+            _writeQueued(path, encodeSnapshot, ticket, parentDir: parentDir),
+      );
+
+  static Future<void> _deleteAtomically(String path) =>
+      _enqueueRootIo(path, (ticket) => _deleteQueued(path, ticket));
 
   static final Map<String, int> _writeTickets = {};
   static final Map<String, Future<void>> _newestWrites = {};
 
-  static Future<void> _writeQueued(
-      String path, Object Function() encodeSnapshot, int ticket) async {
+  static Future<void> _deleteQueued(String path, int ticket) async {
     final previous = _writeLocks[path];
     final completer = Completer<void>();
     _writeLocks[path] = completer.future;
-    await previous;
-    if (_writeTickets[path] != ticket) {
+    var released = false;
+    void releaseLock() {
+      if (released) return;
+      released = true;
+      if (identical(_writeLocks[path], completer.future)) {
+        _writeLocks.remove(path);
+        _writeTickets.remove(path);
+        _newestWrites.remove(path);
+      }
       completer.complete();
+    }
+
+    try {
+      if (previous != null) await previous;
+      if (_writeTickets[path] != ticket) {
+        releaseLock();
+        await _newestWrites[path];
+        return;
+      }
+      final file = File(path);
+      if (await file.exists()) await file.delete();
+    } finally {
+      releaseLock();
+    }
+  }
+
+  static Future<void> _writeQueued(
+      String path, Object Function() encodeSnapshot, int ticket,
+      {String? parentDir}) async {
+    final previous = _writeLocks[path];
+    final completer = Completer<void>();
+    _writeLocks[path] = completer.future;
+    var released = false;
+    void releaseLock() {
+      if (released) return;
+      released = true;
+      if (identical(_writeLocks[path], completer.future)) {
+        _writeLocks.remove(path);
+        _writeTickets.remove(path);
+        _newestWrites.remove(path);
+      }
+      completer.complete();
+    }
+
+    if (previous != null) await previous;
+    if (_writeTickets[path] != ticket) {
+      releaseLock();
       await _newestWrites[path];
       return;
     }
+    if (_protectedPaths.contains(path)) {
+      releaseLock();
+      throw FileSystemException('Unreadable file could not be preserved', path);
+    }
     File? tmp;
+    File? backup;
     try {
-      final data = _envelope(encodeSnapshot());
+      if (parentDir != null) {
+        await Directory(parentDir).create(recursive: true);
+      }
+      final data = encodeSnapshot();
       final payload =
           utf8.encode(data is EncodedJson ? data.text : jsonEncode(data));
       for (var attempt = 0; attempt < 2; attempt++) {
         final unique = DateTime.now().microsecondsSinceEpoch;
-        tmp = File('$path.$unique.tmp');
+        tmp = File('$path.$unique.$attempt.tmp');
         await tmp.writeAsBytes(payload, flush: true);
         final target = File(path);
         // rename() replaces the target atomically everywhere but Windows,
-        // where it fails if the target exists. Only there is the old file
-        // removed first — elsewhere that would open a window in which a
-        // crash leaves no file at all.
+        // where it fails if the target exists. Move the existing file to .bak
+        // first so a failed rename restores it rather than leaving nothing.
         if (Platform.isWindows && await target.exists()) {
-          try {
+          if (backup == null) {
+            final bak = File('$path.bak');
+            if (await bak.exists()) await bak.delete();
+            await target.rename(bak.path);
+            backup = bak;
+          } else {
             await target.delete();
-          } catch (e) {
-            debugPrint('StoreFiles write: delete failed: $e');
           }
         }
         await tmp.rename(path);
@@ -258,7 +356,13 @@ class StoreFiles {
         // A torn write is a short one, so the length is the check: reading
         // the whole file back doubled the work of every save.
         try {
-          if (await File(path).length() == payload.length) return;
+          if (await File(path).length() == payload.length) {
+            if (backup != null) {
+              await deleteQuietly(backup);
+              backup = null;
+            }
+            return;
+          }
           debugPrint('StoreFiles write: verify mismatch: $path');
         } catch (e) {
           debugPrint('StoreFiles write: verify failed: $e');
@@ -269,6 +373,13 @@ class StoreFiles {
         throw StateError('persist verification failed: $path');
       }
     } catch (e) {
+      if (backup != null && await backup.exists()) {
+        try {
+          final target = File(path);
+          if (await target.exists()) await target.delete();
+          await backup.rename(path);
+        } catch (_) {}
+      }
       debugPrint('StoreFiles write error: $e');
       rethrow;
     } finally {
@@ -278,12 +389,7 @@ class StoreFiles {
           if (await tmp.exists()) await tmp.delete();
         } catch (_) {}
       }
-      completer.complete();
-      if (identical(_writeLocks[path], completer.future)) {
-        _writeLocks.remove(path);
-        _writeTickets.remove(path);
-        _newestWrites.remove(path);
-      }
+      releaseLock();
     }
   }
 
@@ -321,9 +427,10 @@ class StoreFiles {
         final name = entity.uri.pathSegments.last;
         if (!name.startsWith('bilibeat_')) continue;
         if (name.endsWith('.unreadable')) unreadable = true;
-        if (name.endsWith('.tmp')) {
+        if (name.endsWith('.tmp') || name.endsWith('.bak')) {
           final path = entity.path;
-          final suffix = RegExp(r'\.\d+\.tmp$').firstMatch(path);
+          final suffix =
+              RegExp(r'\.(?:\d+(?:\.\d+)?\.tmp|bak)$').firstMatch(path);
           if (suffix == null ||
               !_writeLocks.containsKey(path.substring(0, suffix.start))) {
             await deleteQuietly(entity);

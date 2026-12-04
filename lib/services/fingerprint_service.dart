@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -32,9 +33,11 @@ class FingerprintService {
 
   static Future<Map<String, String>> _getBuvid() async {
     final now = DateTime.now();
+    final cacheTime = _cacheTime;
     if (_buvid3.isNotEmpty &&
-        _cacheTime != null &&
-        now.difference(_cacheTime!).inHours < 1) {
+        cacheTime != null &&
+        !now.isBefore(cacheTime) &&
+        now.difference(cacheTime).inHours < 1) {
       return {'buvid3': _buvid3, 'buvid4': _buvid4};
     }
     // A refresh that failed is not retried before every request.

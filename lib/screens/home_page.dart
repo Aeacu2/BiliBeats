@@ -504,63 +504,67 @@ class _PlaylistCard extends StatelessWidget {
         ? own
         : (playlist.tracks.isNotEmpty ? playlist.tracks.first.coverUrl : '');
 
-    return InkWell(
-      borderRadius: BorderRadius.circular(AppRadius.md),
-      onTap: () => PlaylistPage.open(context, playlist.id),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          AspectRatio(
-            aspectRatio: 1,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              child: LayoutBuilder(
-                builder: (context, box) => Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (cover.isNotEmpty)
-                      CachedCoverImage(
-                        url: cover,
-                        width: box.maxWidth,
-                        height: box.maxWidth,
-                      )
-                    else
-                      ColoredBox(
-                        color: AppColors.fieldFill,
-                        child: Icon(
-                          favorites
-                              ? Icons.favorite_rounded
-                              : Icons.queue_music_rounded,
-                          size: 40,
-                          color:
-                              favorites ? AppColors.accent : AppColors.white24,
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.3,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        onTap: () => PlaylistPage.open(context, playlist.id),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AspectRatio(
+              aspectRatio: 1,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                child: LayoutBuilder(
+                  builder: (context, box) => Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (cover.isNotEmpty)
+                        CachedCoverImage(
+                          url: cover,
+                          width: box.maxWidth,
+                          height: box.maxWidth,
+                        )
+                      else
+                        ColoredBox(
+                          color: AppColors.fieldFill,
+                          child: Icon(
+                            favorites
+                                ? Icons.favorite_rounded
+                                : Icons.queue_music_rounded,
+                            size: 40,
+                            color: favorites
+                                ? AppColors.accent
+                                : AppColors.white24,
+                          ),
                         ),
-                      ),
-                    if (favorites && cover.isNotEmpty)
-                      const Positioned(
-                        left: 10,
-                        bottom: 10,
-                        child: Icon(Icons.favorite_rounded,
-                            color: AppColors.accent,
-                            size: 22,
-                            shadows: [
-                              Shadow(color: AppColors.black55, blurRadius: 8),
-                            ]),
-                      ),
-                  ],
+                      if (favorites && cover.isNotEmpty)
+                        const Positioned(
+                          left: 10,
+                          bottom: 10,
+                          child: Icon(Icons.favorite_rounded,
+                              color: AppColors.accent,
+                              size: 22,
+                              shadows: [
+                                Shadow(color: AppColors.black55, blurRadius: 8),
+                              ]),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            playlist.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: AppTypography.body.copyWith(fontWeight: FontWeight.w500),
-          ),
-          Text('${playlist.tracks.length} 首', style: AppTypography.caption),
-        ],
+            const SizedBox(height: 8),
+            Text(
+              playlist.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.body.copyWith(fontWeight: FontWeight.w500),
+            ),
+            Text('${playlist.tracks.length} 首', style: AppTypography.caption),
+          ],
+        ),
       ),
     );
   }
@@ -572,36 +576,39 @@ class _NewPlaylistCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(AppRadius.md),
-      onTap: () => createAndOpenPlaylist(context),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          AspectRatio(
-            aspectRatio: 1,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                border: Border.all(color: AppColors.hairlineStrong),
-              ),
-              child: const Center(
-                child: Icon(Icons.add_rounded,
-                    size: 36, color: AppColors.textMuted),
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.3,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        onTap: () => createAndOpenPlaylist(context),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AspectRatio(
+              aspectRatio: 1,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  border: Border.all(color: AppColors.hairlineStrong),
+                ),
+                child: const Center(
+                  child: Icon(Icons.add_rounded,
+                      size: 36, color: AppColors.textMuted),
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '新建歌单',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: AppTypography.body.copyWith(
-              fontWeight: FontWeight.w500,
-              color: AppColors.textSecondary,
+            const SizedBox(height: 8),
+            Text(
+              '新建歌单',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.body.copyWith(
+                fontWeight: FontWeight.w500,
+                color: AppColors.textSecondary,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -614,34 +621,37 @@ class _ArtistCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(AppRadius.md),
-      onTap: () => ArtistPage.open(context, artist.name),
-      child: Column(
-        children: [
-          AspectRatio(
-            aspectRatio: 1,
-            child: ClipOval(
-              child: LayoutBuilder(
-                builder: (context, box) => CachedCoverImage(
-                  url: artist.coverUrl,
-                  width: box.maxWidth,
-                  height: box.maxWidth,
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.3,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        onTap: () => ArtistPage.open(context, artist.name),
+        child: Column(
+          children: [
+            AspectRatio(
+              aspectRatio: 1,
+              child: ClipOval(
+                child: LayoutBuilder(
+                  builder: (context, box) => CachedCoverImage(
+                    url: artist.coverUrl,
+                    width: box.maxWidth,
+                    height: box.maxWidth,
+                  ),
                 ),
               ),
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            artist.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style:
-                AppTypography.bodyMedium.copyWith(color: AppColors.textPrimary),
-          ),
-          Text('${artist.tracks.length} 首', style: AppTypography.caption),
-        ],
+            const SizedBox(height: 8),
+            Text(
+              artist.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: AppTypography.bodyMedium
+                  .copyWith(color: AppColors.textPrimary),
+            ),
+            Text('${artist.tracks.length} 首', style: AppTypography.caption),
+          ],
+        ),
       ),
     );
   }

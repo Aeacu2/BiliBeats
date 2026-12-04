@@ -37,9 +37,16 @@ class _TrackDownloadButtonState extends State<TrackDownloadButton> {
   bool _wasDownloading = false;
   double _fraction = 0.0;
 
+  void _syncTaskState() {
+    final task = DownloadManager.instance.taskFor(widget.track.id);
+    _wasDownloading = task != null;
+    _fraction = task?.fraction ?? 0.0;
+  }
+
   @override
   void initState() {
     super.initState();
+    _syncTaskState();
     _refresh();
     // One targeted subscription per row. Events carry the changed track id,
     // so a row wakes only for its own track, and the manager's relay of
@@ -52,13 +59,16 @@ class _TrackDownloadButtonState extends State<TrackDownloadButton> {
       final task = DownloadManager.instance.taskFor(widget.track.id);
       final downloading = task != null;
       final fraction = task?.fraction ?? 0.0;
-      if (downloading == _wasDownloading && fraction == _fraction) {
+      final finished = _wasDownloading && !downloading;
+      if (!finished &&
+          downloading == _wasDownloading &&
+          fraction == _fraction) {
         // Same state — but an untracked (playback-path) download's
         // completion event is the only signal its file reached disk.
         if (!downloading && !_isDownloaded) _refresh();
         return;
       }
-      if (_wasDownloading && !downloading) _refresh();
+      if (finished) _refresh();
       _wasDownloading = downloading;
       _fraction = fraction;
       setState(() {});
@@ -79,8 +89,7 @@ class _TrackDownloadButtonState extends State<TrackDownloadButton> {
       // Reset synchronously: _refresh() is async and the old track's flag
       // would otherwise paint one stale frame.
       _isDownloaded = false;
-      _wasDownloading = false;
-      _fraction = 0.0;
+      _syncTaskState();
       _refresh();
     }
   }

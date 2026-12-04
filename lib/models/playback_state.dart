@@ -106,15 +106,15 @@ class PlaybackSession {
     if (ids is! List) return null;
     final loopName = raw['loop'];
     final positionMs = raw['positionMs'];
+    final ms =
+        positionMs is num && positionMs.isFinite ? positionMs.toInt() : 0;
     return PlaybackSession(
       trackIds: [
         for (final id in ids)
           if (id is String && id.isNotEmpty) id
       ],
       currentId: raw['currentId'] is String ? raw['currentId'] as String : null,
-      position: Duration(
-        milliseconds: positionMs is num ? positionMs.toInt() : 0,
-      ),
+      position: Duration(milliseconds: ms < 0 ? 0 : ms),
       shuffle: raw['shuffle'] == true,
       loopMode: LoopMode.values.firstWhere(
         (m) => m.name == loopName,

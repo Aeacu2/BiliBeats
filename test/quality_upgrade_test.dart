@@ -280,4 +280,149 @@ void main() {
     await part.rename(path);
     expect((await AudioDownloadService.qualityInfo(id))!['qualityId'], 30280);
   });
+
+  test('checkTrack tolerates non-string quality labels safely', () async {
+    final audioDir = Directory('${docs.path}/bilibeat_audio');
+    await audioDir.create(recursive: true);
+
+    const track = Track(
+      id: 'BV1QUAL_p1',
+      bvid: 'BV1QUAL',
+      cid: 222,
+      title: 'Numeric Label Track',
+      rawTitle: 'Numeric Label Track',
+      uploader: 'Artist',
+      coverUrl: '',
+      duration: 200,
+    );
+
+    final qualityFile = File('${audioDir.path}/audio_${track.id}.quality.json');
+    await qualityFile.writeAsString(jsonEncode({
+      'quality': 132,
+      'qualityId': 30232.0,
+    }));
+
+    BilibiliSdk.requestWith = (url, {cookies}) async => jsonEncode({
+          'code': 0,
+          'data': {
+            'dash': {
+              'audio': [
+                {
+                  'id': 30280,
+                  'bandwidth': 320000,
+                  'baseUrl': 'https://example.com/320k',
+                }
+              ],
+            },
+          },
+        });
+    addTearDown(() => BilibiliSdk.requestWith = null);
+
+    final candidate = await QualityUpgradeService.checkTrack(track);
+    expect(candidate, isNotNull);
+    expect(candidate!.currentQuality, '132');
+    expect(candidate.currentQualityId, 30232);
+    expect(candidate.targetQualityId, 30280);
+  });
+
+  group('QualityScanController upgrades', () {
+    QualityUpgradeCandidate makeCandidate(String key) =>
+        QualityUpgradeCandidate(
+          track: Track(
+            id: 'BV1UPG${key}_p1',
+            bvid: 'BV1UPG$key',
+            cid: 1,
+            title: 'Song $key',
+            rawTitle: 'Song $key',
+            uploader: 'Artist',
+            coverUrl: '',
+            duration: 200,
+          ),
+          currentQuality: '132k 标准',
+          currentQualityId: 30232,
+          targetQuality: 'Hi-Res 无损',
+          targetQualityId: 30251,
+        );
+
+    test('upgradeTrack removes only on success and skips concurrent duplicates',
+        () async {
+      final c1 = makeCandidate('A');
+      final gate = Completer<void>();
+      var calls = 0;
+      var shouldFail = true;
+      final controller = QualityScanController(
+        scan: ({onProgress, isCancelled}) async => [c1],
+        upgrade: (candidate) async {
+          calls++;
+          await gate.future;
+          if (shouldFail) throw StateError('boom');
+        },
+      );
+      await controller.start();
+
+      final first = controller.upgradeTrack(c1);
+      expect(controller.upgradingIds, {c1.track.id});
+      expect(controller.isUpgrading(c1.track.id), isTrue);
+
+      // Concurrent duplicate for the same track is skipped.
+      await controller.upgradeTrack(c1);
+      expect(calls, 1);
+
+      gate.complete();
+      await expectLater(first, throwsStateError);
+      expect(controller.upgradingIds, isEmpty);
+      expect(controller.candidates.map((c) => c.track.id), [c1.track.id]);
+
+      shouldFail = false;
+      await controller.upgradeTrack(c1);
+      expect(controller.candidates, isEmpty);
+      expect(controller.upgradingIds, isEmpty);
+      controller.dispose();
+    });
+
+    test(
+        'upgradeAllCandidates upgrades sequentially, skips upgrading items, '
+        'removes succeeded items and keeps failed ones', () async {
+      final c1 = makeCandidate('One');
+      final c2 = makeCandidate('Two');
+      final c3 = makeCandidate('Three');
+      final c1Gate = Completer<void>();
+      final order = <String>[];
+      var notifications = 0;
+
+      final controller = QualityScanController(
+        scan: ({onProgress, isCancelled}) async => [c1, c2, c3],
+        upgrade: (candidate) async {
+          order.add(candidate.track.id);
+          if (candidate.track.id == c1.track.id) {
+            await c1Gate.future;
+            return;
+          }
+          if (candidate.track.id == c2.track.id) {
+            throw StateError('failed');
+          }
+        },
+      );
+      controller.addListener(() => notifications++);
+      await controller.start();
+
+      // Start c1 individually so upgradeAllCandidates must skip it.
+      final single = controller.upgradeTrack(c1);
+      final batch = controller.upgradeAllCandidates();
+      expect(controller.upgradingAll, isTrue);
+
+      c1Gate.complete();
+      await single;
+      final summary = await batch;
+
+      expect(summary, (upgraded: 1, failed: 1));
+      expect(controller.lastUpgradeSummary, (upgraded: 1, failed: 1));
+      expect(controller.upgradingAll, isFalse);
+      expect(controller.upgradingIds, isEmpty);
+      expect(order, [c1.track.id, c2.track.id, c3.track.id]);
+      expect(controller.candidates.map((c) => c.track.id), [c2.track.id]);
+      expect(notifications, greaterThan(0));
+      controller.dispose();
+    });
+  });
 }

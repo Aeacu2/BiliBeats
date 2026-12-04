@@ -51,13 +51,37 @@ class LocalSongs {
   /// Short notes for the listener about files opened with the app.
   static Stream<String> get messages => _messages.stream;
 
+  static Future<void>? _lock;
+
+  static Future<T> _serialized<T>(Future<T> Function() action) async {
+    final prev = _lock;
+    final completer = Completer<void>();
+    _lock = completer.future;
+    try {
+      if (prev != null) {
+        try {
+          await prev;
+        } catch (_) {}
+      }
+      return await action();
+    } finally {
+      if (identical(_lock, completer.future)) _lock = null;
+      completer.complete();
+    }
+  }
+
   /// Lets the listener pick audio files and imports them; null when no
   /// picker could be shown.
   static Future<LocalImport?> pick() async {
     if (!supported) return null;
-    final copies = await _channel.invokeListMethod<Object?>('pick');
-    if (copies == null) return null;
-    return adopt(copies);
+    try {
+      final copies = await _channel.invokeListMethod<Object?>('pick');
+      if (copies == null) return null;
+      return await adopt(copies);
+    } on PlatformException catch (e) {
+      if (e.code == 'busy') return const LocalImport();
+      rethrow;
+    }
   }
 
   /// Plays the files opened with BiliBeats, from the launch on: those that
@@ -66,25 +90,32 @@ class LocalSongs {
   static void followOpened(BiliBeatsAudioHandler handler,
       {Future<void>? after}) {
     if (!supported) return;
-    Future<void> pending = Future(() async {
+    Future<void> waitAfter() async {
       try {
         await after;
       } catch (_) {}
-      await _playOpened(handler);
-    });
+    }
+
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'opened') {
-        await (pending = pending.then((_) => _playOpened(handler)));
+        await waitAfter();
+        await _playOpened(handler);
       }
     });
-    unawaited(pending);
+    unawaited(Future(() async {
+      await waitAfter();
+      await _playOpened(handler);
+    }));
   }
 
-  static Future<void> _playOpened(BiliBeatsAudioHandler handler) async {
+  static Future<void> _playOpened(BiliBeatsAudioHandler handler) =>
+      _serialized(() => _playOpenedLocked(handler));
+
+  static Future<void> _playOpenedLocked(BiliBeatsAudioHandler handler) async {
     try {
       final copies = await _channel.invokeListMethod<Object?>('takeOpened');
       if (copies == null || copies.isEmpty) return;
-      final result = await adopt(copies);
+      final result = await _adoptLocked(copies);
       final tracks = result.tracks;
       if (tracks.isEmpty) {
         _messages.add('无法打开这个文件');
@@ -100,19 +131,15 @@ class LocalSongs {
 
   /// Turns the native side's copies into songs in the library.
   @visibleForTesting
-  static Future<LocalImport> adopt(List<Object?> copies) {
-    final adoption = _adopting.then((_) => _adopt(copies));
-    _adopting = adoption.then<void>((_) {}, onError: (Object _) {});
-    return adoption;
-  }
+  static Future<LocalImport> adopt(List<Object?> copies) =>
+      _serialized(() => _adoptLocked(copies));
 
   // Picker and open intents can both carry the same song. The second
   // adoption must check the library after the first one has finished.
-  static Future<void> _adopting = Future.value();
-
-  static Future<LocalImport> _adopt(List<Object?> copies) async {
+  static Future<LocalImport> _adoptLocked(List<Object?> copies) async {
     final added = <Track>[];
     final existing = <Track>[];
+    final pendingTracks = <Track>[];
     var failed = 0;
     for (final raw in copies) {
       if (raw is! Map) {
@@ -131,31 +158,56 @@ class LocalSongs {
       }
       final file = File(path);
       final id = '${Track.localPrefix}${hash.substring(0, 20)}';
+      File? createdCover;
       try {
-        final known = await DatabaseService.downloadedTrack(id);
-        if (known != null) {
+        final downloaded = await DatabaseService.downloadedTrack(id);
+        if (downloaded != null) {
           // The OS or a file manager may have removed the previous copy.
           AudioDownloadService.invalidateMemo(id);
           if (await AudioDownloadService.isDownloadedById(id)) {
-            await file.delete();
+            if (await file.exists()) await file.delete();
           } else {
-            await AudioDownloadService.adopt(known, file);
+            await AudioDownloadService.adopt(downloaded, file);
           }
-          existing.add(known);
+          existing.add(downloaded);
           continue;
         }
-        final track = trackFrom(id, copy,
-            coverUrl: await _saveCover(id, copy['picture']));
+        if (pendingTracks.any((t) => t.id == id)) {
+          if (await file.exists()) await file.delete();
+          continue;
+        }
+        final known = await DatabaseService.knownTrackCopy(id);
+        var coverUrl = '';
+        if (known == null || known.coverUrl.isEmpty) {
+          final savedCover = await _saveCover(id, copy['picture']);
+          if (savedCover != null) {
+            coverUrl = savedCover.path;
+            if (savedCover.created) createdCover = File(savedCover.path);
+          }
+        }
+        final track = known != null && known.isNamed
+            ? (known.coverUrl.isEmpty && coverUrl.isNotEmpty
+                ? known.copyWith(coverUrl: coverUrl)
+                : known)
+            : trackFrom(id, copy, coverUrl: coverUrl);
         await AudioDownloadService.adopt(track, file);
-        await DatabaseService.saveDownloadedTrack(track);
-        added.add(track);
+        pendingTracks.add(track);
       } catch (e) {
         debugPrint('Local import of ${copy['name']} failed: $e');
         failed++;
         try {
           if (await file.exists()) await file.delete();
         } catch (_) {}
+        if (createdCover != null) {
+          try {
+            if (await createdCover.exists()) await createdCover.delete();
+          } catch (_) {}
+        }
       }
+    }
+    if (pendingTracks.isNotEmpty) {
+      final saved = await DatabaseService.saveDownloadedTracks(pendingTracks);
+      added.addAll(saved);
     }
     return LocalImport(added: added, existing: existing, failed: failed);
   }
@@ -217,18 +269,20 @@ class LocalSongs {
   }
 
   /// The file's own artwork, kept with the listener's picked covers.
-  static Future<String> _saveCover(String id, Object? picture) async {
-    if (picture is! Uint8List || picture.isEmpty) return '';
+  static Future<({String path, bool created})?> _saveCover(
+      String id, Object? picture) async {
+    if (picture is! Uint8List || picture.isEmpty) return null;
     try {
       final docs = await getApplicationDocumentsDirectory();
       final dir = Directory('${docs.path}/bilibeat_covers');
       if (!await dir.exists()) await dir.create(recursive: true);
       final file = File('${dir.path}/$id.img');
+      final existed = await file.exists();
       await file.writeAsBytes(picture, flush: true);
-      return file.path;
+      return (path: file.path, created: !existed);
     } catch (e) {
       debugPrint('Local cover not saved: $e');
-      return '';
+      return null;
     }
   }
 }

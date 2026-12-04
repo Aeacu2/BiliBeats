@@ -39,6 +39,11 @@ sum_of() {
 }
 
 mkdir -p "$DIR"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 while read -r want name; do
   [[ -z "$name" ]] && continue
   if [[ -f "$DIR/$name" && "$(sum_of "$DIR/$name")" == "$want" ]]; then
@@ -46,13 +51,12 @@ while read -r want name; do
   fi
   echo "==> $name ($TAG)"
   curl --fail --location --silent --show-error --retry 3 \
-    --output "$DIR/$name.part" "$BASE/$name"
-  got="$(sum_of "$DIR/$name.part")"
+    --output "$TMP_DIR/$name" "$BASE/$name"
+  got="$(sum_of "$TMP_DIR/$name")"
   if [[ "$got" != "$want" ]]; then
-    rm -f "$DIR/$name.part"
     echo "error: $name from $TAG is not the file expected" >&2
     echo "       (sha256 $got, wanted $want)." >&2
     exit 1
   fi
-  mv "$DIR/$name.part" "$DIR/$name"
+  mv "$TMP_DIR/$name" "$DIR/$name"
 done <<< "$FILES"

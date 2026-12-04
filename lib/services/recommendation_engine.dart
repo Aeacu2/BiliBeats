@@ -110,7 +110,7 @@ class TasteProfile {
     // Watching elsewhere can suggest a song worth hearing here. Only
     // songs already kept or played in this app are excluded as familiar.
     for (final t in [...favourites, ...history, ...downloaded]) {
-      videos.add(t.bvid);
+      if (t.bvid.isNotEmpty) videos.add(t.bvid);
       final key = songKey(t);
       if (key.isNotEmpty) songs.add(key);
     }
@@ -161,6 +161,7 @@ class TasteProfile {
   /// down the list on every page so 换一批 brings other neighbours. Empty
   /// once every seed has had its turn.
   List<Track> seedsFor(int page, {int perPage = 4}) {
+    if (page < 1 || perPage < 1) return const [];
     final start = (page - 1) * perPage;
     if (start >= seeds.length) return const [];
     return [
@@ -171,6 +172,7 @@ class TasteProfile {
   /// The artist to search for on [page], strongest first, or null when
   /// there are none left.
   String? artistFor(int page) {
+    if (page < 1) return null;
     final ranked = artists.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
     return page - 1 < ranked.length ? ranked[page - 1].key : null;
@@ -273,7 +275,7 @@ class RecommendationEngine {
                       topArtist
                   : 0) +
               // Popularity breaks ties; it never outweighs taste.
-              0.1 * math.log((views[e.key] ?? 0) + 1) / math.ln10,
+              0.1 * math.log(math.max(0, views[e.key] ?? 0) + 1) / math.ln10,
         ),
     ]..sort((a, b) => b.score.compareTo(a.score));
 
@@ -297,6 +299,8 @@ class RecommendationEngine {
   static List<Track> _watchedCache = const [];
   static DateTime? _watchedAt;
   static BiliAccount? _watchedAccount;
+  static Future<List<Track>>? _watchedInFlight;
+  static BiliAccount? _watchedInFlightAccount;
 
   @visibleForTesting
   static Future<List<Track>?> Function() historyWith = BilibiliSdk.watchHistory;
@@ -305,6 +309,8 @@ class RecommendationEngine {
     _watchedCache = const [];
     _watchedAt = null;
     _watchedAccount = null;
+    _watchedInFlight = null;
+    _watchedInFlightAccount = null;
   }
 
   /// The account's recent music on Bilibili, asked at most every ten
@@ -323,14 +329,37 @@ class RecommendationEngine {
     if (at != null && DateTime.now().difference(at).inMinutes < 10) {
       return _watchedCache;
     }
-    final fresh = await historyWith();
-    if (!identical(BiliAccountStore.current.value, account) ||
-        !await BiliAccountStore.historyEnabled()) {
-      return const [];
+    final inFlight = _watchedInFlight;
+    if (inFlight != null && identical(_watchedInFlightAccount, account)) {
+      return inFlight;
     }
-    // Back off on failures too, but only reuse data from this account.
-    _watchedAt = DateTime.now();
-    return _watchedCache = fresh ?? _watchedCache;
+    late final Future<List<Track>> fetch;
+    fetch =
+        _fetchAccountHistory(account, () => identical(_watchedInFlight, fetch));
+    _watchedInFlight = fetch;
+    _watchedInFlightAccount = account;
+    return fetch;
+  }
+
+  static Future<List<Track>> _fetchAccountHistory(
+      BiliAccount account, bool Function() isCurrentFetch) async {
+    try {
+      final fresh = await historyWith();
+      if (!identical(BiliAccountStore.current.value, account) ||
+          !await BiliAccountStore.historyEnabled()) {
+        if (identical(_watchedAccount, account)) clearAccountData();
+        return const [];
+      }
+      // Back off on failures too, but only reuse data from this account.
+      _watchedAccount = account;
+      _watchedAt = DateTime.now();
+      return _watchedCache = fresh ?? _watchedCache;
+    } finally {
+      if (isCurrentFetch()) {
+        _watchedInFlight = null;
+        _watchedInFlightAccount = null;
+      }
+    }
   }
 
   /// Returns songs for the listener, best first. Empty when there is
@@ -342,6 +371,7 @@ class RecommendationEngine {
     int page = 1,
     Set<String> excludeIds = const {},
   }) async {
+    if (page < 1 || limit <= 0) return const [];
     await BiliAccountStore.ensureLoaded();
     final account = BiliAccountStore.current.value;
     final remoteFavorites = account == null

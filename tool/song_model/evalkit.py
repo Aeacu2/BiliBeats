@@ -13,6 +13,8 @@ def norm(s): return ''.join(c for c in unicodedata.normalize('NFKC', t2s(str(s))
 
 def same_name(a, b):
     a, b = norm(a), norm(b)
+    if not a or not b:
+        return False
     return a == b or (min(len(a), len(b)) >= 2 and (a in b or b in a))
 
 

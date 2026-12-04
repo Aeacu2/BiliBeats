@@ -41,19 +41,26 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
   late String _cover = widget.track.coverUrl;
 
   bool _identifying = false;
+  bool _pickingCover = false;
   bool _saving = false;
+  int _opToken = 0;
   String? _notice;
+
+  bool get _busy => _identifying || _pickingCover || _saving;
 
   @override
   void dispose() {
+    ++_opToken;
     _title.dispose();
     _artist.dispose();
     super.dispose();
   }
 
-  Future<void> _pickCover() async {
+  Future<void> _pickCover(int token) async {
     final path = await pickCoverImage('cover');
-    if (path != null && mounted) setState(() => _cover = path);
+    if (path != null && mounted && token == _opToken) {
+      setState(() => _cover = path);
+    }
   }
 
   /// Whether [url] is a Bilibili image: the video's own cover.
@@ -65,51 +72,70 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
   /// A cover that is not the video's own (release artwork, a picked image)
   /// can also be put back to the video's.
   Future<void> _changeCover() async {
-    if (_fromBilibili(_cover)) return _pickCover();
-    Haptics.selection();
-    final useVideo = await showAppSheet<bool>(
-      context,
-      builder: (sheet) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SheetAction(
-            icon: Icons.photo_library_outlined,
-            label: '从相册选择',
-            onTap: () => Navigator.pop(sheet, false),
-          ),
-          SheetAction(
-            icon: Icons.smart_display_outlined,
-            label: '使用视频封面',
-            onTap: () => Navigator.pop(sheet, true),
-          ),
-        ],
-      ),
-    );
-    if (useVideo == null || !mounted) return;
-    if (!useVideo) return _pickCover();
-    final track = widget.track;
-    String cover = '';
-    try {
-      cover =
-          (await BilibiliSdk.fetchVideoHints(track.bvid, cid: track.cid)).cover;
-    } catch (error) {
-      debugPrint('Video cover lookup failed: $error');
-    }
-    if (!mounted) return;
-    if (cover.isEmpty) {
-      setState(() => _notice = '没有取到视频封面');
-      return;
-    }
+    if (_busy) return;
+    final token = ++_opToken;
     setState(() {
-      _cover = cover;
+      _pickingCover = true;
       _notice = null;
     });
+    try {
+      final track = widget.track;
+      if (track.isLocal || track.bvid.isEmpty || _fromBilibili(_cover)) {
+        await _pickCover(token);
+        return;
+      }
+      Haptics.selection();
+      final useVideo = await showAppSheet<bool>(
+        context,
+        builder: (sheet) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SheetAction(
+              icon: Icons.photo_library_outlined,
+              label: '从相册选择',
+              onTap: () => Navigator.pop(sheet, false),
+            ),
+            SheetAction(
+              icon: Icons.smart_display_outlined,
+              label: '使用视频封面',
+              onTap: () => Navigator.pop(sheet, true),
+            ),
+          ],
+        ),
+      );
+      if (useVideo == null || !mounted || token != _opToken) return;
+      if (!useVideo) {
+        await _pickCover(token);
+        return;
+      }
+      var cover = '';
+      try {
+        cover = (await BilibiliSdk.fetchVideoHints(track.bvid, cid: track.cid))
+            .cover;
+      } catch (error) {
+        debugPrint('Video cover lookup failed: $error');
+      }
+      if (!mounted || token != _opToken) return;
+      if (cover.isEmpty) {
+        setState(() => _notice = '没有取到视频封面');
+        return;
+      }
+      setState(() {
+        _cover = cover;
+        _notice = null;
+      });
+    } finally {
+      if (mounted && token == _opToken) {
+        setState(() => _pickingCover = false);
+      }
+    }
   }
 
   /// Always works from the original video title, so tapping again after an
   /// edit gives the same answer rather than re-parsing the edit.
   Future<void> _identify() async {
-    if (_identifying) return;
+    if (_busy) return;
+    final token = ++_opToken;
     Haptics.selection();
     setState(() {
       _identifying = true;
@@ -121,7 +147,7 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
     } catch (error) {
       debugPrint('Identify failed: $error');
     }
-    if (!mounted) return;
+    if (!mounted || token != _opToken) return;
     setState(() => _identifying = false);
     if (found == null) {
       // Said in the sheet itself: a snack bar would sit underneath it.
@@ -135,18 +161,22 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
   }
 
   Future<void> _save() async {
-    if (_saving) return;
+    if (_busy) return;
     final title = _title.text.trim();
+    if (title.isEmpty) {
+      setState(() => _notice = '请输入歌名');
+      return;
+    }
     final artist = _artist.text.trim();
     final track = widget.track;
-    if (title.isEmpty ||
-        (title == track.title &&
-            artist == TrackCredit.artistOf(track) &&
-            _cover == track.coverUrl)) {
+    if (title == track.title &&
+        artist == TrackCredit.artistOf(track) &&
+        _cover == track.coverUrl) {
       Navigator.pop(context);
       return;
     }
 
+    final token = ++_opToken;
     setState(() {
       _saving = true;
       _notice = null;
@@ -156,25 +186,29 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
     final coverOnly = !track.isNamed &&
         title == track.title &&
         artist == TrackCredit.artistOf(track);
-    final updated = coverOnly
-        ? track.copyWith(coverUrl: _cover)
-        : track.copyWith(
-            title: title,
-            uploader: artist.isEmpty ? TrackCredit.artistOf(track) : artist,
-            coverUrl: _cover,
-            named: true,
-            partName: track.partTitle,
-            // The listener's own answer: the matcher never revisits it.
-            matcher: 0,
-            rawUploader: track.isNamed ? null : track.uploader,
-          );
     try {
+      final latest = coverOnly
+          ? (await DatabaseService.downloadedTrack(track.id)) ?? track
+          : track;
+      if (!mounted || token != _opToken) return;
+      final updated = coverOnly
+          ? latest.copyWith(coverUrl: _cover)
+          : track.copyWith(
+              title: title,
+              uploader: artist.isEmpty ? TrackCredit.artistOf(track) : artist,
+              coverUrl: _cover,
+              named: true,
+              partName: track.partTitle,
+              // The listener's own answer: the matcher never revisits it.
+              matcher: 0,
+              rawUploader: track.isNamed ? null : track.uploader,
+            );
       await DatabaseService.updateTrackMetadata(updated);
       AppServices.instance.handler.updateTrackMetadata(updated);
-      if (mounted) Navigator.pop(context);
+      if (mounted && token == _opToken) Navigator.pop(context);
     } catch (error, stack) {
       debugPrint('Metadata save failed: $error\n$stack');
-      if (!mounted) return;
+      if (!mounted || token != _opToken) return;
       setState(() {
         _saving = false;
         _notice = '保存失败，请重试';
@@ -198,7 +232,7 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
                 button: true,
                 label: '更换封面',
                 child: GestureDetector(
-                  onTap: _changeCover,
+                  onTap: _busy ? null : _changeCover,
                   child: Stack(
                     alignment: Alignment.bottomRight,
                     children: [
@@ -243,36 +277,39 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
               borderRadius: BorderRadius.circular(AppRadius.md),
               child: InkWell(
                 borderRadius: BorderRadius.circular(AppRadius.md),
-                onTap: _identifying ? null : _identify,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          raw,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTypography.caption.copyWith(fontSize: 13),
+                onTap: _busy ? null : _identify,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            raw,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTypography.caption.copyWith(fontSize: 13),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      if (_identifying)
-                        const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      else
-                        const Icon(Icons.auto_awesome_rounded,
-                            color: AppColors.accent, size: 18),
-                      const SizedBox(width: 6),
-                      Text(
-                        '匹配',
-                        style: AppTypography.bodyMedium
-                            .copyWith(color: AppColors.accent),
-                      ),
-                    ],
+                        const SizedBox(width: 12),
+                        if (_identifying)
+                          const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        else
+                          const Icon(Icons.auto_awesome_rounded,
+                              color: AppColors.accent, size: 18),
+                        const SizedBox(width: 6),
+                        Text(
+                          '匹配',
+                          style: AppTypography.bodyMedium
+                              .copyWith(color: AppColors.accent),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -287,7 +324,7 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
             ),
           ],
           const SizedBox(height: 18),
-          PrimaryButton(label: '保存', onPressed: _saving ? null : _save),
+          PrimaryButton(label: '保存', onPressed: _busy ? null : _save),
         ],
       ),
     );

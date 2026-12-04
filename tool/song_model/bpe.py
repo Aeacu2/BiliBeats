@@ -7,9 +7,11 @@ import json, os
 class CharBPE:
     def __init__(self, path=None, vocab=None, merges=None, cls=2, sep=1, unk=3):
         if path:
-            j = json.load(open(os.path.join(path, 'tokenizer.json'), encoding='utf-8'))
+            with open(os.path.join(path, 'tokenizer.json'), encoding='utf-8') as f:
+                j = json.load(f)
             vocab, merges = j['model']['vocab'], j['model']['merges']
-            cfg = json.load(open(os.path.join(path, 'config.json')))
+            with open(os.path.join(path, 'config.json'), encoding='utf-8') as f:
+                cfg = json.load(f)
             cls, sep = cfg['bos_token_id'], cfg['sep_token_id']
             unk = vocab['<unk>']
         self.stoi = vocab
@@ -46,7 +48,7 @@ class CharBPE:
 
     def field(self, text):
         """-> [(id, start, end)] with offsets into text; the '▁' put in front belongs to what follows it."""
-        chars = ['▁' if c == ' ' else c for c in text]
+        chars = ['▁' if c in ' \t\n\r' else c for c in text]
         if not chars: return []
         pre = chars[0] != '▁'
         if pre: chars = ['▁'] + chars
@@ -67,9 +69,9 @@ class CharBPE:
         while i < n:
             c = chars[i]
             if c == '\x01': ids.append(self.cls); c2t[i] = len(ids) - 1; i += 1; continue
-            if c < ' ': ids.append(self.sep); c2t[i] = len(ids) - 1; i += 1; continue
+            if 2 <= ord(c) <= 6: ids.append(self.sep); c2t[i] = len(ids) - 1; i += 1; continue
             j = i
-            while j < n and chars[j] >= ' ': j += 1
+            while j < n and not (1 <= ord(chars[j]) <= 6): j += 1
             last = max(0, len(ids) - 1)
             cover = [None] * (j - i)
             for tid, a, b in self.field(chars[i:j]):

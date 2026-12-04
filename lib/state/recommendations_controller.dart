@@ -14,10 +14,12 @@ class RecommendationsController extends ChangeNotifier {
   }
 
   void _accountChanged() {
+    if (_disposed) return;
     final reload = _loaded || _loading;
     ++_pass;
     _tracks = const [];
     _seen.clear();
+    _page = 1;
     _loaded = false;
     _loading = false;
     _loadingMore = false;
@@ -31,11 +33,13 @@ class RecommendationsController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     ++_pass;
     BiliAccountStore.changes.removeListener(_accountChanged);
     super.dispose();
   }
 
+  bool _disposed = false;
   List<Track> _tracks = const [];
   bool _loading = false;
   bool _loaded = false;
@@ -66,6 +70,7 @@ class RecommendationsController extends ChangeNotifier {
   /// ones on screen: the next page of the same searches, starting over
   /// when those run out.
   Future<void> refresh({bool another = false}) async {
+    if (_disposed) return;
     final pass = ++_pass;
     final shown = another ? _tracks.map((t) => t.id).toSet() : const <String>{};
     var page = another && _tracks.isNotEmpty ? _page + 1 : 1;
@@ -80,29 +85,37 @@ class RecommendationsController extends ChangeNotifier {
         page: page,
         excludeIds: shown,
       );
+      if (_disposed || pass != _pass) return;
       if (tracks.isEmpty && page > 1) {
         page = 1;
         tracks = await RecommendationEngine.recommend();
+        if (_disposed || pass != _pass) return;
       }
-      if (pass != _pass) return;
       _seen
         ..clear()
         ..addAll(tracks.map((t) => t.id));
       _tracks = tracks;
       _page = page;
       _reachedEnd = tracks.isEmpty;
+      _loaded = true;
     } catch (e) {
       debugPrint('Recommendations error: $e');
-      if (pass != _pass) return;
+      if (_disposed || pass != _pass) return;
       _failed = true;
+      if (_tracks.isEmpty) _loaded = false;
     }
     _loading = false;
-    _loaded = true;
     notifyListeners();
   }
 
   Future<void> loadMore({bool force = false}) async {
-    if (_loading || _loadingMore || _reachedEnd || _tracks.isEmpty) return;
+    if (_disposed ||
+        _loading ||
+        _loadingMore ||
+        _reachedEnd ||
+        _tracks.isEmpty) {
+      return;
+    }
     // A failed page gets a quiet window instead of re-firing every seed
     // search on each scroll notification.
     final failedAt = _lastFailure;
@@ -122,7 +135,7 @@ class RecommendationsController extends ChangeNotifier {
         page: page,
         excludeIds: Set.of(_seen),
       );
-      if (pass != _pass) return;
+      if (_disposed || pass != _pass) return;
       _tracks = [
         ..._tracks,
         for (final t in tracks)
@@ -133,7 +146,7 @@ class RecommendationsController extends ChangeNotifier {
       if (tracks.isEmpty) _reachedEnd = true;
     } catch (e) {
       debugPrint('Load more recommendations error: $e');
-      if (pass != _pass) return;
+      if (_disposed || pass != _pass) return;
       _lastFailure = DateTime.now();
     }
     _loadingMore = false;

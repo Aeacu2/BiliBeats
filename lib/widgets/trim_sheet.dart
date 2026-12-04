@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -41,6 +42,9 @@ class _TrimSheetState extends State<TrimSheet> {
   late final Trim? _saved = TrimStore.of(widget.track.id);
   late Duration _length;
   late RangeValues _range;
+  VoidCallback? _releaseHold;
+  bool _committed = false;
+  bool _suspendedEnd = false;
 
   /// Shortest song a trim may leave.
   static const Duration _minimum = Duration(seconds: 5);
@@ -50,21 +54,85 @@ class _TrimSheetState extends State<TrimSheet> {
 
   bool get _playingThis => _handler.currentTrack?.id == widget.track.id;
 
+  Duration _computeLength() {
+    final known =
+        _playingThis ? _handler.durationNotifier.value : Duration.zero;
+    final raw = known > Duration.zero
+        ? known
+        : Duration(seconds: widget.track.duration);
+    return raw <= _minimum ? _minimum * 2 : raw;
+  }
+
+  RangeValues _clampRange(RangeValues values) {
+    final maxMs = _length.inMilliseconds.toDouble();
+    final minGap = math.min(_minimum.inMilliseconds.toDouble(), maxMs);
+    var start = values.start.clamp(0.0, maxMs).toDouble();
+    var end = values.end.clamp(0.0, maxMs).toDouble();
+    if (end - start < minGap) {
+      end = (start + minGap).clamp(0.0, maxMs).toDouble();
+      start = (end - minGap).clamp(0.0, maxMs).toDouble();
+    }
+    return RangeValues(start, end);
+  }
+
   @override
   void initState() {
     super.initState();
-    final known =
-        _playingThis ? _handler.durationNotifier.value : Duration.zero;
-    _length = known > Duration.zero
-        ? known
-        : Duration(seconds: widget.track.duration);
-    if (_length <= _minimum) _length = _minimum * 2;
+    _handler.nowPlaying.addListener(_onPlaybackChanged);
+    _handler.durationNotifier.addListener(_onPlaybackChanged);
+    if (_playingThis) _releaseHold = _handler.holdAutoAdvance();
+    _length = _computeLength();
     final saved = _saved;
-    _range = RangeValues(
+    _range = _clampRange(RangeValues(
       _ms(saved?.start ?? Duration.zero),
       _ms(saved?.end ?? _length),
-    );
+    ));
     unawaited(_suggest());
+  }
+
+  @override
+  void dispose() {
+    _handler.nowPlaying.removeListener(_onPlaybackChanged);
+    _handler.durationNotifier.removeListener(_onPlaybackChanged);
+    _releaseHold?.call();
+    _releaseHold = null;
+    if (_suspendedEnd && !_committed && _saved != null) {
+      unawaited(
+        TrimStore.set(widget.track.id, _saved).catchError((Object _) {}),
+      );
+    }
+    super.dispose();
+  }
+
+  void _onPlaybackChanged() {
+    if (!mounted) return;
+    if (_playingThis) {
+      _releaseHold ??= _handler.holdAutoAdvance();
+    } else {
+      _releaseHold?.call();
+      _releaseHold = null;
+    }
+    final nextLength = _computeLength();
+    setState(() {
+      if (nextLength != _length) {
+        final atEnd = (_range.end - _length.inMilliseconds).abs() < 1;
+        _length = nextLength;
+        final raw = atEnd && _saved?.end == null
+            ? RangeValues(_range.start, _length.inMilliseconds.toDouble())
+            : _range;
+        _range = _clampRange(raw);
+        final suggested = _suggested;
+        if (suggested != null) {
+          final maxMs = _length.inMilliseconds.toDouble();
+          final minMs = _minimum.inMilliseconds.toDouble();
+          if (suggested.start < 0 ||
+              suggested.end > maxMs ||
+              suggested.end - suggested.start < minMs) {
+            _suggested = null;
+          }
+        }
+      }
+    });
   }
 
   /// Where the song starts and ends in the video, from its subtitles and
@@ -74,6 +142,7 @@ class _TrimSheetState extends State<TrimSheet> {
 
   Future<void> _suggest() async {
     final track = widget.track;
+    if (track.isLocal || track.bvid.isEmpty) return;
     final lyrics = LyricsStore.peek(track.id);
     if (lyrics == null || !lyrics.synced) return;
     final subtitles =
@@ -91,10 +160,12 @@ class _TrimSheetState extends State<TrimSheet> {
     final range = suggestTrim(subtitles, lyrics, _length,
         recordingSeconds: recording?.toDouble());
     if (range == null || !mounted) return;
-    setState(() => _suggested = RangeValues(
-          _ms(range.start),
-          _ms(range.end ?? _length),
-        ));
+    final startMs = range.start.inMilliseconds.toDouble();
+    final endMs = (range.end ?? _length).inMilliseconds.toDouble();
+    final maxMs = _length.inMilliseconds.toDouble();
+    final minMs = _minimum.inMilliseconds.toDouble();
+    if (startMs < 0 || endMs > maxMs || endMs - startMs < minMs) return;
+    setState(() => _suggested = RangeValues(startMs, endMs));
   }
 
   double _ms(Duration d) =>
@@ -115,37 +186,66 @@ class _TrimSheetState extends State<TrimSheet> {
   void _onChanged(RangeValues values) {
     final minimum = _minimum.inMilliseconds.toDouble();
     final length = _length.inMilliseconds.toDouble();
+    final minGap = math.min(minimum, length);
     final next = values.start != _range.start
         ? RangeValues(
-            values.start.clamp(0, _range.end - minimum).toDouble(), _range.end)
-        : RangeValues(_range.start,
-            values.end.clamp(_range.start + minimum, length).toDouble());
+            values.start
+                .clamp(0.0, math.max(0.0, _range.end - minGap))
+                .toDouble(),
+            _range.end)
+        : RangeValues(
+            _range.start,
+            values.end
+                .clamp(math.min(length, _range.start + minGap), length)
+                .toDouble());
     setState(() => _range = next);
   }
 
   /// Let go of a handle: hear the cut.
-  void _preview(RangeValues values, {required bool start}) {
+  Future<void> _preview({required bool start}) async {
     if (!_playingThis) return;
+    final savedEnd = _saved?.end;
+    if (!_suspendedEnd && savedEnd != null) {
+      try {
+        await TrimStore.set(
+          widget.track.id,
+          _saved!.start > Duration.zero ? Trim(start: _saved!.start) : null,
+        );
+        _suspendedEnd = true;
+      } catch (e) {
+        debugPrint('Preview trim bypass skipped: $e');
+      }
+    }
+    if (!mounted || !_playingThis) return;
     final at = start ? _start : _end - _lead;
-    unawaited(_handler.seek(at < _start ? _start : at));
+    final target = at < _start ? _start : at;
+    if (savedEnd != null && !_suspendedEnd && target >= savedEnd) {
+      showAppToast(context, message: '保存后可试听新结尾');
+      return;
+    }
+    unawaited(_handler.seek(target));
     if (!_handler.isPlaying) unawaited(_handler.play());
   }
 
   RangeValues? _before;
 
   void _setFromNow({required bool start}) {
+    if (!_playingThis) return;
     Haptics.selection();
     final now = _ms(_handler.position);
     final minimum = _minimum.inMilliseconds.toDouble();
+    final length = _length.inMilliseconds.toDouble();
+    final minGap = math.min(minimum, length);
     setState(() {
       if (start) {
         _range = RangeValues(
-            now.clamp(0, _range.end - minimum).toDouble(), _range.end);
+            now.clamp(0.0, math.max(0.0, _range.end - minGap)).toDouble(),
+            _range.end);
       } else {
         _range = RangeValues(
             _range.start,
             now
-                .clamp(_range.start + minimum, _length.inMilliseconds)
+                .clamp(math.min(length, _range.start + minGap), length)
                 .toDouble());
       }
     });
@@ -153,13 +253,14 @@ class _TrimSheetState extends State<TrimSheet> {
 
   Future<void> _save(Trim? trim) async {
     Haptics.light();
+    _committed = true;
     final messenger = ScaffoldMessenger.of(context);
     Navigator.of(context).pop();
     try {
       await TrimStore.set(widget.track.id, trim);
     } catch (e) {
       debugPrint('Trim save failed: $e');
-      showAppSnackBar(messenger, message: '裁剪未能保存');
+      if (messenger.mounted) showAppSnackBar(messenger, message: '裁剪未能保存');
       return;
     }
     // Takes effect at once when the song is on and now outside the cut.
@@ -209,7 +310,7 @@ class _TrimSheetState extends State<TrimSheet> {
                 overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
               ),
               child: SizedBox(
-                height: 40,
+                height: 48,
                 child: RangeSlider(
                   values: _range,
                   max: _length.inMilliseconds.toDouble(),
@@ -219,8 +320,8 @@ class _TrimSheetState extends State<TrimSheet> {
                     Haptics.light();
                     final before = _before;
                     setState(() => _before = null);
-                    _preview(values,
-                        start: before == null || values.start != before.start);
+                    unawaited(_preview(
+                        start: before == null || values.start != before.start));
                   },
                 ),
               ),
@@ -315,12 +416,18 @@ class _TrimSheetState extends State<TrimSheet> {
   if (!match.confirms || offset == null) return null;
   // Less than this is not worth a cut.
   const worth = 3.0;
+  const minimum = 5.0;
   final total = length.inMilliseconds / 1000;
+  if (total <= minimum) return null;
   final start = offset >= worth ? offset : 0.0;
+  if (total - start < minimum) return null;
   final songEnd = recordingSeconds == null || recordingSeconds <= 0
       ? null
       : offset + recordingSeconds;
-  final end = songEnd != null && total - songEnd >= worth ? songEnd : null;
+  final end =
+      songEnd != null && songEnd > start + minimum && total - songEnd >= worth
+          ? songEnd
+          : null;
   if (start == 0 && end == null) return null;
   return (
     start: Duration(milliseconds: (start * 1000).round()),

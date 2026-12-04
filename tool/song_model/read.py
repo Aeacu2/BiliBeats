@@ -14,7 +14,8 @@ def load(p, *, has_holdout=False):
     m = plm.PLMSpan(find(ck['plm'])); m.load_state_dict(ck['state']); m.eval()
     return m, plm.make_tok(find(ck['plm']))
 def read(rows, weights, dev='cpu'):
-    tagger.load_lexicon(json.load(open(find('lexicon.json'))))
+    with open(find('lexicon.json'), encoding='utf-8') as f:
+        tagger.load_lexicon(json.load(f))
     has_holdout = any(row.get('set') == 'hold' for row in rows)
     models = [load(w, has_holdout=has_holdout) for w in weights]; out = []
     for m, _ in models: m.to(dev)
@@ -36,5 +37,14 @@ def read(rows, weights, dev='cpu'):
                             'cands': sorted(([t, round(a, 3), round(b, 3)] for t, a, b in best.values() if max(a, b) > 0.05), key=lambda x: -max(x[1], x[2]))})
     return out
 if __name__ == '__main__':
-    rows = json.load(open(find(sys.argv[1]))) if sys.argv[1].endswith('.json') else [json.loads(l) for l in open(find(sys.argv[1])) if l.strip()]
-    json.dump(read(rows, sys.argv[3:], 'mps' if torch.backends.mps.is_available() else 'cpu'), open(find(sys.argv[2]), 'w'), ensure_ascii=False)
+    if len(sys.argv) < 4:
+        sys.exit('usage: python3 read.py <in.json|jsonl> <out.json> <ckpt.pt> ...')
+    in_path = find(sys.argv[1])
+    with open(in_path, encoding='utf-8') as f:
+        rows = json.load(f) if in_path.endswith('.json') else [json.loads(l) for l in f if l.strip()]
+    out_path = find(sys.argv[2])
+    out_dir = os.path.dirname(out_path)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    with open(out_path, 'w', encoding='utf-8') as f:
+        json.dump(read(rows, sys.argv[3:], 'mps' if torch.backends.mps.is_available() else 'cpu'), f, ensure_ascii=False)

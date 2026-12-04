@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
@@ -6,6 +7,19 @@ import 'bili_http.dart';
 
 class WbiSigner {
   static final HttpClient _client = biliHttpClient();
+
+  @visibleForTesting
+  static Future<String?> Function()? navWith;
+
+  @visibleForTesting
+  static void resetForTest() {
+    _cachedImgKey = '';
+    _cachedSubKey = '';
+    _cacheTime = null;
+    _retryAfter = null;
+    _pending = null;
+    navWith = null;
+  }
 
   static final RegExp _stripChars = RegExp(r"[!'()*]");
   static final RegExp _key = RegExp(r'^[a-fA-F0-9]{32}$');
@@ -155,34 +169,44 @@ class WbiSigner {
     }
 
     try {
-      const timeout = Duration(seconds: 10);
-      final req = await openHttpRequest(
-          _client.getUrl(
-              Uri.parse('https://api.bilibili.com/x/web-interface/nav')),
-          timeout);
-      req.headers.set('User-Agent', kBiliUserAgent);
-      req.headers.set('Referer', 'https://www.bilibili.com/');
-      final res = await closeHttpRequest(req, timeout);
-      if (res.statusCode != HttpStatus.ok) {
-        await discardHttpBody(res);
-        throw Exception('WBI HTTP ${res.statusCode}');
+      final String? body;
+      final override = navWith;
+      if (override != null) {
+        body = await override();
+      } else {
+        const timeout = Duration(seconds: 10);
+        final req = await openHttpRequest(
+            _client.getUrl(
+                Uri.parse('https://api.bilibili.com/x/web-interface/nav')),
+            timeout);
+        req.headers.set('User-Agent', kBiliUserAgent);
+        req.headers.set('Referer', 'https://www.bilibili.com/');
+        final res = await closeHttpRequest(req, timeout);
+        if (res.statusCode != HttpStatus.ok) {
+          await discardHttpBody(res);
+          throw Exception('WBI HTTP ${res.statusCode}');
+        }
+        body = await readHttpBody(res, timeout);
       }
-      final body = await readHttpBody(res, timeout);
-      final json = jsonDecode(body);
-      final wbiImg = json['data']?['wbi_img'];
-      if (wbiImg != null) {
-        final imgUrl = wbiImg['img_url'] as String? ?? '';
-        final subUrl = wbiImg['sub_url'] as String? ?? '';
-
-        final imgKey = imgUrl.split('/').last.split('.').first;
-        final subKey = subUrl.split('/').last.split('.').first;
-        // An answer without usable keys is no answer.
-        if (_key.hasMatch(imgKey) && _key.hasMatch(subKey)) {
-          _cachedImgKey = imgKey;
-          _cachedSubKey = subKey;
-          _cacheTime = DateTime.now();
-          _retryAfter = null;
-          return {'imgKey': _cachedImgKey, 'subKey': _cachedSubKey};
+      if (body != null) {
+        final json = jsonDecode(body);
+        final data = json is Map ? json['data'] : null;
+        final wbiImg = data is Map ? data['wbi_img'] : null;
+        if (wbiImg is Map) {
+          final imgUrl = wbiImg['img_url'];
+          final subUrl = wbiImg['sub_url'];
+          if (imgUrl is String && subUrl is String) {
+            final imgKey = imgUrl.split('/').last.split('.').first;
+            final subKey = subUrl.split('/').last.split('.').first;
+            // An answer without usable 32-char hex keys is no answer.
+            if (_key.hasMatch(imgKey) && _key.hasMatch(subKey)) {
+              _cachedImgKey = imgKey;
+              _cachedSubKey = subKey;
+              _cacheTime = DateTime.now();
+              _retryAfter = null;
+              return {'imgKey': _cachedImgKey, 'subKey': _cachedSubKey};
+            }
+          }
         }
       }
     } catch (e) {

@@ -92,18 +92,25 @@ class _LyricsViewState extends State<LyricsView> {
   @override
   void didUpdateWidget(covariant LyricsView old) {
     super.didUpdateWidget(old);
-    if (old.position != widget.position) {
+    final positionChanged = old.position != widget.position;
+    if (positionChanged) {
       old.position.removeListener(_onPosition);
       widget.position.addListener(_onPosition);
+    }
+    if (widget.calibrating && !old.calibrating) {
+      _resumeTimer?.cancel();
+      _browsing = false;
     }
     if (!identical(old.lyrics.lines, widget.lyrics.lines)) {
       _browsing = false;
       _resumeTimer?.cancel();
       _active = _indexAt(widget.position.value);
-    } else if (old.lyrics.offset != widget.lyrics.offset ||
-        old.position != widget.position) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _follow(jump: true));
+    } else if (old.lyrics.offset != widget.lyrics.offset || positionChanged) {
       _active = _indexAt(widget.position.value);
-      WidgetsBinding.instance.addPostFrameCallback((_) => _follow());
+      if (!_browsing) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _follow());
+      }
     }
   }
 
@@ -174,7 +181,7 @@ class _LyricsViewState extends State<LyricsView> {
   }
 
   bool _onScroll(ScrollNotification notification) {
-    if (!_synced) return false;
+    if (!_synced || widget.calibrating) return false;
     // A drag, or a mouse wheel (which reports no drag, only a direction).
     final byHand = (notification is ScrollStartNotification &&
             notification.dragDetails != null) ||
@@ -200,9 +207,16 @@ class _LyricsViewState extends State<LyricsView> {
       return;
     }
     Haptics.selection();
+    _resumeTimer?.cancel();
+    if (_active != index || _browsing) {
+      setState(() {
+        _active = index;
+        _browsing = false;
+      });
+    }
     final seconds = (line.time + widget.lyrics.offset).clamp(0.0, 86400.0);
     widget.onSeek?.call(Duration(milliseconds: (seconds * 1000).round()));
-    _resume();
+    _follow();
   }
 
   void _measureLines(BuildContext context, double width) {
@@ -515,20 +529,21 @@ class KaraokeTextState extends State<KaraokeText>
   @override
   void didUpdateWidget(covariant KaraokeText oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.position != widget.position) {
+    final positionChanged = oldWidget.position != widget.position;
+    final playingChanged = oldWidget.playing != widget.playing;
+    if (positionChanged) {
       oldWidget.position.removeListener(_onReport);
       widget.position.addListener(_onReport);
     }
-    if (oldWidget.playing != widget.playing) {
+    if (playingChanged) {
       oldWidget.playing?.removeListener(_syncTicker);
       widget.playing?.addListener(_syncTicker);
     }
-    if (oldWidget.position != widget.position ||
-        oldWidget.offset != widget.offset) {
+    if (positionChanged || oldWidget.offset != widget.offset) {
       _onReport();
       now.value = _runBaseMs / 1000 - widget.offset;
     }
-    if (oldWidget.playing != widget.playing) _syncTicker();
+    if (playingChanged) _syncTicker();
   }
 
   void _onReport() {
@@ -641,19 +656,23 @@ class _KaraokePainter extends CustomPainter {
   }) : super(repaint: now);
 
   List<({List<ui.TextBox> boxes, double width})> _measureWords() {
+    final maxLen = sung.text?.toPlainText().length ?? 0;
     final measured = <({List<ui.TextBox> boxes, double width})>[];
     var from = 0;
     for (final word in words) {
-      final to = from + word.text.length;
-      final boxes = sung.getBoxesForSelection(
-        TextSelection(baseOffset: from, extentOffset: to),
-        boxHeightStyle: ui.BoxHeightStyle.max,
-      );
+      final start = from.clamp(0, maxLen);
+      final to = (from + word.text.length).clamp(start, maxLen);
+      final boxes = to > start
+          ? sung.getBoxesForSelection(
+              TextSelection(baseOffset: start, extentOffset: to),
+              boxHeightStyle: ui.BoxHeightStyle.max,
+            )
+          : const <ui.TextBox>[];
       measured.add((
         boxes: boxes,
         width: boxes.fold<double>(0, (sum, b) => sum + b.right - b.left),
       ));
-      from = to;
+      from += word.text.length;
     }
     return measured;
   }

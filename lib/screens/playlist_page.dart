@@ -49,6 +49,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
   /// Rows swiped away whose removal is still being persisted. A dismissed
   /// row must leave the tree immediately.
   final Set<String> _removing = {};
+  bool _poppingMissing = false;
 
   Playlist? get _playlist {
     for (final p in _library.playlists) {
@@ -67,8 +68,30 @@ class _PlaylistPageState extends State<PlaylistPage> {
         final playlist = _playlist;
         if (playlist == null) {
           // Deleted elsewhere.
-          return const Scaffold(backgroundColor: AppColors.background);
+          if (_library.loaded && !_poppingMissing) {
+            _poppingMissing = true;
+            final navigator = Navigator.of(context);
+            final route = ModalRoute.of(context);
+            Future.microtask(() {
+              if (!mounted || route == null || !route.isActive) return;
+              if (navigator.canPop()) {
+                if (route.isCurrent) {
+                  navigator.pop();
+                } else {
+                  navigator.removeRoute(route);
+                }
+              }
+            });
+          }
+          return Scaffold(
+            backgroundColor: AppColors.background,
+            appBar: AppBar(
+              backgroundColor: AppColors.background,
+              surfaceTintColor: Colors.transparent,
+            ),
+          );
         }
+        _poppingMissing = false;
         final tracks = [
           for (final t in playlist.tracks)
             if (!_removing.contains(t.id)) t,
@@ -150,7 +173,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
           ? TextButton(
               onPressed: () => setState(() {
                 final all = tracks.map((t) => t.id).toSet();
-                if (_selected.length == all.length) {
+                if (all.isNotEmpty && _selected.containsAll(all)) {
                   _selected.clear();
                 } else {
                   _selected
@@ -269,6 +292,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
                 ),
                 trailing: ReorderableDragStartListener(
                   index: index,
+                  enabled: _removing.isEmpty,
                   child: const SizedBox(
                     width: 48,
                     height: 48,
@@ -375,6 +399,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
     int oldIndex,
     int newIndex,
   ) async {
+    if (_removing.isNotEmpty) return;
     Haptics.selection();
     // The target is the row originally at newIndex. Moving forward puts the
     // selected row after it, moving backward puts the selected row before it.
@@ -387,20 +412,34 @@ class _PlaylistPageState extends State<PlaylistPage> {
   }
 
   Future<void> _removeOne(Playlist playlist, Track track) async {
-    final index = playlist.tracks.indexWhere((t) => t.id == track.id);
+    if (_removing.contains(track.id)) return;
+    final visible = [
+      for (final t in playlist.tracks)
+        if (!_removing.contains(t.id)) t,
+    ];
+    final index = visible.indexWhere((t) => t.id == track.id);
     final messenger = ScaffoldMessenger.of(context);
     setState(() => _removing.add(track.id));
-    await DatabaseService.removeTrackFromPlaylist(playlist.id, track.id);
-    await _library.reload();
-    if (mounted) setState(() => _removing.remove(track.id));
+    try {
+      await DatabaseService.removeTrackFromPlaylist(playlist.id, track.id);
+    } finally {
+      if (mounted) {
+        setState(() => _removing.remove(track.id));
+      } else {
+        _removing.remove(track.id);
+      }
+    }
+    if (!mounted || !messenger.mounted) return;
     // A swipe is easily made by mistake: it can be taken back.
     showAppSnackBar(
       messenger,
       message: '已从「${playlist.name}」移出',
       duration: const Duration(seconds: 4),
-      actionLabel: '撤销',
-      onAction: () =>
-          DatabaseService.insertTrackInPlaylist(playlist.id, track, index),
+      actionLabel: index >= 0 ? '撤销' : null,
+      onAction: index >= 0
+          ? () =>
+              DatabaseService.insertTrackInPlaylist(playlist.id, track, index)
+          : null,
     );
   }
 
@@ -456,6 +495,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
     )) {
       return;
     }
+    if (!mounted) return;
     navigator.pop();
     await DatabaseService.deletePlaylist(playlist.id);
   }

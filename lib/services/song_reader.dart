@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+
 /// What the model reads in a video's title, uploader, tags and recognised
 /// music: whether it is one song at all, which words name it, and which
 /// name who is heard.
@@ -85,51 +87,111 @@ class SongReader {
   /// WordPiece word list, or the JSON of a BPE vocabulary and its merges);
   /// [singers] the lexicon of known artists, one a line.
   factory SongReader.load(Uint8List model, String vocabulary, String singers) {
+    if (model.length < 4) {
+      throw const FormatException('Model buffer too short');
+    }
     final data = ByteData.sublistView(model);
     final headerLength = data.getUint32(0, Endian.little);
-    final header = jsonDecode(
-        utf8.decode(Uint8List.sublistView(model, 4, 4 + headerLength))) as Map;
-    final weights = _Weights(data, 4 + headerLength, {
-      for (final t in (header['tensors'] as List).cast<Map>())
-        t['name'] as String: t,
-    });
+    if (headerLength == 0 || 4 + headerLength > model.length) {
+      throw FormatException('Invalid model header length: $headerLength');
+    }
+    final decodedHeader = jsonDecode(
+        utf8.decode(Uint8List.sublistView(model, 4, 4 + headerLength)));
+    if (decodedHeader is! Map) {
+      throw const FormatException('Model header must be a JSON object');
+    }
+    final header = decodedHeader;
+    final hidden = header['hidden'];
+    final layers = header['layers'];
+    final heads = header['heads'];
+    final head = header['head'];
+    if (hidden is! int ||
+        layers is! int ||
+        heads is! int ||
+        head is! int ||
+        hidden <= 0 ||
+        layers < 0 ||
+        heads <= 0 ||
+        head <= 0 ||
+        hidden % heads != 0 ||
+        head % _crossHeads != 0) {
+      throw const FormatException('Invalid model dimensions in header');
+    }
+    final rawTensors = header['tensors'];
+    if (rawTensors is! List) {
+      throw const FormatException('Model header missing tensors');
+    }
+    final index = <String, Map>{};
+    for (final t in rawTensors) {
+      if (t is! Map || t['name'] is! String) {
+        throw const FormatException('Invalid tensor entry in model header');
+      }
+      index[t['name'] as String] = t;
+    }
+    final weights = _Weights(data, 4 + headerLength, index);
     final modern = header['arch'] == 'modernbert';
     final vocab = <String, int>{};
     final merges = <String, int>{};
     int cls, sep, unk;
     if (modern) {
-      final tables = jsonDecode(vocabulary) as Map;
+      final tables = jsonDecode(vocabulary);
+      if (tables is! Map) {
+        throw const FormatException('Vocabulary must be a JSON object');
+      }
+      final rawTokens = tables['tokens'];
+      final rawMerges = tables['merges'];
+      if (rawTokens is! List || rawMerges is! List) {
+        throw const FormatException('Vocabulary missing tokens or merges');
+      }
       var id = 0;
-      for (final token in (tables['tokens'] as List).cast<String>()) {
+      for (final token in rawTokens.cast<String>()) {
         vocab[token] = id++;
       }
       var rank = 0;
-      for (final pair in (tables['merges'] as List).cast<List>()) {
+      for (final pair in rawMerges.cast<List>()) {
+        if (pair.length < 2) {
+          throw const FormatException('Invalid BPE merge pair');
+        }
         merges['${pair[0]}\x00${pair[1]}'] = rank++;
       }
-      cls = tables['cls'] as int;
-      sep = tables['sep'] as int;
-      unk = tables['unk'] as int;
+      final rawCls = tables['cls'],
+          rawSep = tables['sep'],
+          rawUnk = tables['unk'];
+      if (rawCls is! int || rawSep is! int || rawUnk is! int) {
+        throw const FormatException('Vocabulary missing special token ids');
+      }
+      cls = rawCls;
+      sep = rawSep;
+      unk = rawUnk;
     } else {
       var id = 0;
       for (final token in const LineSplitter().convert(vocabulary)) {
         vocab[token] = id++;
       }
-      cls = vocab['[CLS]']!;
-      sep = vocab['[SEP]']!;
-      unk = vocab['[UNK]']!;
+      final rawCls = vocab['[CLS]'];
+      final rawSep = vocab['[SEP]'];
+      final rawUnk = vocab['[UNK]'];
+      if (rawCls == null || rawSep == null || rawUnk == null) {
+        throw const FormatException('Vocabulary missing [CLS]/[SEP]/[UNK]');
+      }
+      cls = rawCls;
+      sep = rawSep;
+      unk = rawUnk;
     }
-    final lex = singers.split('\n').where((s) => s.isNotEmpty).toSet();
+    final lex = const LineSplitter()
+        .convert(singers)
+        .where((s) => s.isNotEmpty)
+        .toSet();
     var longest = 0;
     for (final s in lex) {
       longest = math.max(longest, s.runes.length);
     }
     return SongReader._(
       modern,
-      header['hidden'] as int,
-      header['layers'] as int,
-      header['heads'] as int,
-      header['head'] as int,
+      hidden,
+      layers,
+      heads,
+      head,
       weights,
       vocab,
       merges,
@@ -301,6 +363,9 @@ class SongReader {
 
     final songP =
         _softmax(_linear(Float32List.sublistView(ht, 0, d), 1, 'song'));
+    if (songP.any((v) => !v.isFinite) || songP[0] + songP[1] + songP[2] <= 0) {
+      return none;
+    }
 
     // ---- judge every candidate span, each seeing the others
     final width = _w['width.weight']!;
@@ -341,6 +406,7 @@ class SongReader {
       final key = _norm(textOf(c));
       if (key.isEmpty) continue;
       final p = _softmax(Float32List.sublistView(logits, k * 3, k * 3 + 3));
+      if (p.any((v) => !v.isFinite) || p[0] + p[1] + p[2] <= 0) continue;
       final seen = names[key];
       names[key] = (
         song: math.max(seen?.song ?? 0, p[1]),
@@ -364,16 +430,21 @@ class SongReader {
     }
 
     SongReading reading(String? song, List<String> performers, bool own,
-            [double confidence = 0]) =>
-        SongReading(
-          pNone: songP[0],
-          pOwn: songP[2],
-          song: song,
-          performers: performers,
-          own: own,
-          names: names,
-          confidence: confidence,
-        );
+        [double confidence = 0]) {
+      if (!confidence.isFinite || !songP[0].isFinite || !songP[2].isFinite) {
+        return none;
+      }
+      return SongReading(
+        pNone: songP[0],
+        pOwn: songP[2],
+        song: song,
+        performers: performers,
+        own: own,
+        names: names,
+        confidence: confidence,
+      );
+    }
+
     final songs = best.entries.where((s) => s.key.$1 == 1).toList()
       ..sort(order);
     if (songP[0] > 0.5 || songs.isEmpty || songs.first.value.p < 0.3) {
@@ -385,7 +456,7 @@ class SongReader {
     var sure = math.min(1 - songP[0], song.value.p);
     if (songP[2] > songP[1]) {
       return reading(
-          songText, [uploader], true, math.min(sure, songP[2] / kind));
+          songText, [uploader.trim()], true, math.min(sure, songP[2] / kind));
     }
     sure = math.min(sure, songP[1] / kind);
     final singers = best.entries
@@ -490,6 +561,21 @@ class SongReader {
     }
   }
 
+  @visibleForTesting
+  List<int> bpeTokensForTest(String title, {String uploader = ''}) {
+    final chars = <int>[1, ...title.runes.take(120), 2];
+    if (uploader.isNotEmpty) {
+      chars
+        ..addAll(uploader.runes.take(40))
+        ..add(3);
+    }
+    if (chars.length > _maxLen) chars.removeRange(_maxLen, chars.length);
+    final tokens = <int>[];
+    final c2t = List<int>.filled(chars.length, 0);
+    _bpe(chars, tokens, c2t);
+    return tokens;
+  }
+
   /// mmBERT's tokenizer: a space becomes '▁' and one is put before every
   /// field; each run from one '▁' to the next is merged pair by pair, lowest
   /// rank first; a character the vocabulary lacks becomes its UTF-8 bytes.
@@ -497,18 +583,29 @@ class SongReader {
     final n = chars.length;
     for (var i = 0; i < n;) {
       final c = chars[i];
-      if (c < 32) {
-        tokens.add(c == 1 ? _clsId : _sepId);
+      if (c == 1) {
+        tokens.add(_clsId);
+        c2t[i++] = tokens.length - 1;
+        continue;
+      }
+      if (c >= 2 && c <= 6) {
+        tokens.add(_sepId);
         c2t[i++] = tokens.length - 1;
         continue;
       }
       var j = i;
-      while (j < n && chars[j] >= 32) {
+      while (j < n && (chars[j] < 1 || chars[j] > 6)) {
         j++;
       }
       // the field, with its '▁' in front (which no character of it is)
       final field = [
-        for (var x = i; x < j; x++) chars[x] == 0x20 ? 0x2581 : chars[x]
+        for (var x = i; x < j; x++)
+          (chars[x] == 0x20 ||
+                  chars[x] == 0x09 ||
+                  chars[x] == 0x0A ||
+                  chars[x] == 0x0D)
+              ? 0x2581
+              : chars[x]
       ];
       final pre = field.first != 0x2581 ? 1 : 0;
       if (pre == 1) field.insert(0, 0x2581);
@@ -980,16 +1077,22 @@ class SongReader {
   }
 
   static Float32List _softmax(Float32List x) {
-    var top = x[0];
+    final y = Float32List(x.length);
+    if (x.isEmpty) return y;
+    var top = double.negativeInfinity;
     for (final v in x) {
+      if (!v.isFinite) return y;
       if (v > top) top = v;
     }
-    final y = Float32List(x.length);
+    if (!top.isFinite) return y;
     var sum = 0.0;
     for (var i = 0; i < x.length; i++) {
-      y[i] = math.exp(x[i] - top);
-      sum += y[i];
+      final e = math.exp(x[i] - top);
+      if (!e.isFinite) return Float32List(x.length);
+      y[i] = e;
+      sum += e;
     }
+    if (!sum.isFinite || sum <= 0) return Float32List(x.length);
     for (var i = 0; i < x.length; i++) {
       y[i] /= sum;
     }
@@ -1051,18 +1154,24 @@ class SongReader {
           }
           dot *= scale;
           scores[j] = dot;
-          if (dot > top) top = dot;
+          if (dot.isFinite && dot > top) top = dot;
         }
         var sum = 0.0;
-        for (var j = 0; j < n; j++) {
-          scores[j] = math.exp(scores[j] - top);
-          sum += scores[j];
+        if (top.isFinite) {
+          for (var j = 0; j < n; j++) {
+            final s = scores[j];
+            final e = s.isFinite ? math.exp(s - top) : 0.0;
+            scores[j] = e;
+            sum += e;
+          }
         }
-        for (var j = 0; j < n; j++) {
-          final p = scores[j] / sum;
-          if (p < 1e-9) continue;
-          for (var k = 0; k < hd; k++) {
-            mixed[i * d + qo + k] += p * qkv[j * 3 * d + vo + k];
+        if (sum.isFinite && sum > 0) {
+          for (var j = 0; j < n; j++) {
+            final p = scores[j] / sum;
+            if (!p.isFinite || p < 1e-9) continue;
+            for (var k = 0; k < hd; k++) {
+              mixed[i * d + qo + k] += p * qkv[j * 3 * d + vo + k];
+            }
           }
         }
       }
@@ -1135,20 +1244,26 @@ class SongReader {
           }
           dot *= scale;
           scores[j] = dot;
-          if (dot > top) top = dot;
+          if (dot.isFinite && dot > top) top = dot;
         }
         var sum = 0.0;
-        for (var j = from; j < to; j++) {
-          scores[j] = math.exp(scores[j] - top);
-          sum += scores[j];
+        if (top.isFinite) {
+          for (var j = from; j < to; j++) {
+            final s = scores[j];
+            final e = s.isFinite ? math.exp(s - top) : 0.0;
+            scores[j] = e;
+            sum += e;
+          }
         }
         final mi = i * d + ho;
-        for (var j = from; j < to; j++) {
-          final p = scores[j] / sum;
-          if (p < 1e-9) continue;
-          final vj = j * 3 * d + 2 * d + ho;
-          for (var c = 0; c < hd; c++) {
-            mixed[mi + c] += p * qkv[vj + c];
+        if (sum.isFinite && sum > 0) {
+          for (var j = from; j < to; j++) {
+            final p = scores[j] / sum;
+            if (!p.isFinite || p < 1e-9) continue;
+            final vj = j * 3 * d + 2 * d + ho;
+            for (var c = 0; c < hd; c++) {
+              mixed[mi + c] += p * qkv[vj + c];
+            }
           }
         }
       }
@@ -1199,19 +1314,25 @@ class SongReader {
           }
           dot *= scale;
           scores[j] = dot;
-          if (dot > top) top = dot;
+          if (dot.isFinite && dot > top) top = dot;
         }
         var sum = 0.0;
-        for (var j = 0; j < n; j++) {
-          scores[j] = math.exp(scores[j] - top);
-          sum += scores[j];
+        if (top.isFinite) {
+          for (var j = 0; j < n; j++) {
+            final s = scores[j];
+            final e = s.isFinite ? math.exp(s - top) : 0.0;
+            scores[j] = e;
+            sum += e;
+          }
         }
-        for (var j = 0; j < n; j++) {
-          final p = scores[j] / sum;
-          if (p < 1e-9) continue;
-          final vj = j * d + ho;
-          for (var c = 0; c < hd; c++) {
-            mixed[qi + c] += p * v[vj + c];
+        if (sum.isFinite && sum > 0) {
+          for (var j = 0; j < n; j++) {
+            final p = scores[j] / sum;
+            if (!p.isFinite || p < 1e-9) continue;
+            final vj = j * d + ho;
+            for (var c = 0; c < hd; c++) {
+              mixed[qi + c] += p * v[vj + c];
+            }
           }
         }
       }
@@ -1246,7 +1367,38 @@ class _Tensor {
 /// Only the small ones are kept — a layer's matrices are megabytes each
 /// and used once per video — so the model is never in memory twice over.
 class _Weights {
-  _Weights(this._data, this._base, this._index);
+  _Weights(this._data, this._base, this._index) {
+    final available = _data.lengthInBytes - _base;
+    if (available < 0) {
+      throw const FormatException('Invalid model data offset');
+    }
+    for (final entry in _index.entries) {
+      final t = entry.value;
+      final rawShape = t['shape'];
+      final offset = t['offset'];
+      if (rawShape is! List ||
+          rawShape.isEmpty ||
+          offset is! int ||
+          offset < 0) {
+        throw FormatException('Invalid tensor metadata for ${entry.key}');
+      }
+      if (offset > available) {
+        throw FormatException('Tensor offset out of bounds: ${entry.key}');
+      }
+      var count = 1;
+      for (final dim in rawShape) {
+        if (dim is! int || dim <= 0 || dim > available ~/ count) {
+          throw FormatException('Invalid tensor shape for ${entry.key}');
+        }
+        count *= dim;
+      }
+      final rows = rawShape[0] as int;
+      final byteLen = t['q'] == 8 ? rows * 4 + count : count * 2;
+      if (offset + byteLen > available) {
+        throw FormatException('Tensor out of bounds: ${entry.key}');
+      }
+    }
+  }
 
   final ByteData _data;
   final int _base;
@@ -1276,6 +1428,9 @@ class _Weights {
   Float32List rows(String name, List<int> ids) {
     final t = _index[name]!;
     final shape = (t['shape'] as List).cast<int>();
+    if (shape.length < 2) {
+      throw FormatException('Embedding tensor $name must be 2D');
+    }
     final out = Float32List(ids.length * shape[1]);
     for (var i = 0; i < ids.length; i++) {
       _row(t, ids[i], shape[1], shape[0], out, i * shape[1]);
@@ -1284,6 +1439,9 @@ class _Weights {
   }
 
   void _row(Map t, int r, int cols, int rows, Float32List out, int at) {
+    if (r < 0 || r >= rows) {
+      throw RangeError.range(r, 0, rows - 1, 'r');
+    }
     final start = _base + (t['offset'] as int);
     if (t['q'] == 8) {
       final scale = _data.getFloat32(start + r * 4, Endian.little);

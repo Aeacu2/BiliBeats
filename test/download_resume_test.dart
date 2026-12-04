@@ -19,6 +19,9 @@ class _RangeServer {
   String? overrideContentRange;
   bool ignoreIfRange = false;
 
+  /// Send a 206 Partial Content lacking both ETag and total length (`*`).
+  bool omit206ValidatorsAndTotal = false;
+
   /// Send only this many body bytes of the next full response, then drop
   /// the connection.
   int? cutAfter;
@@ -59,11 +62,13 @@ class _RangeServer {
     }
 
     response.headers.contentType = ContentType('audio', 'mp4');
-    if (etag != null) response.headers.set(HttpHeaders.etagHeader, etag!);
 
     // A changed file answers a conditional range with the whole of itself.
     final ranged =
         range != null && (ignoreIfRange || ifRange == null || ifRange == etag);
+    if (etag != null && !(ranged && omit206ValidatorsAndTotal)) {
+      response.headers.set(HttpHeaders.etagHeader, etag!);
+    }
     if (ranged) {
       final start =
           int.parse(RegExp(r'bytes=(\d+)-').firstMatch(range)!.group(1)!);
@@ -75,10 +80,9 @@ class _RangeServer {
         return;
       }
       response.statusCode = HttpStatus.partialContent;
-      response.headers.set(
-          HttpHeaders.contentRangeHeader,
-          overrideContentRange ??
-              'bytes $start-${body.length - 1}/${body.length}');
+      final totalPart = omit206ValidatorsAndTotal ? '*' : '${body.length}';
+      response.headers.set(HttpHeaders.contentRangeHeader,
+          overrideContentRange ?? 'bytes $start-${body.length - 1}/$totalPart');
       response.headers.contentLength = body.length - start;
       response.add(body.sublist(start));
     } else {
@@ -114,6 +118,7 @@ void main() {
       ..etag = '"v1"'
       ..overrideContentRange = null
       ..ignoreIfRange = false
+      ..omit206ValidatorsAndTotal = false
       ..cutAfter = null
       ..ranges.clear();
   });
@@ -233,6 +238,21 @@ void main() {
     expect(await downloaded(t), first);
   });
 
+  test('a 206 missing both validator and total length is not resumed',
+      () async {
+    final t = track('unverified-206');
+    await plant(t, first.sublist(0, 3000),
+        total: first.length, validator: '"v1"');
+    server
+      ..body = second
+      ..omit206ValidatorsAndTotal = true;
+
+    await AudioDownloadService.ensureDownloaded(t);
+
+    expect(server.ranges, ['bytes=3000-', null]);
+    expect(await downloaded(t), second);
+  });
+
   test('a complete partial file is finished without downloading again',
       () async {
     final t = track('complete');
@@ -343,6 +363,22 @@ void main() {
           AudioDownloadService.ensureDownloaded(hostile), throwsA(anything));
       expect(server.ranges, isEmpty);
       expect(await File('${docs.path}/escape.m4a').exists(), isFalse);
+    });
+
+    test('path and quality helpers reject unsafe ids', () async {
+      for (final id in ['../../prefs', 'a/b', r'a\b', 'BV1..', '', 'a b']) {
+        await expectLater(
+          AudioDownloadService.audioPathForId(id),
+          throwsArgumentError,
+          reason: id,
+        );
+        expect(
+          () => AudioDownloadService.audioPathIn('/tmp', id),
+          throwsArgumentError,
+          reason: id,
+        );
+        expect(await AudioDownloadService.qualityInfo(id), isNull, reason: id);
+      }
     });
   });
 }

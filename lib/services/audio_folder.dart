@@ -49,7 +49,7 @@ class AudioFolder {
   /// reveals it in Finder / Explorer on desktop); false when the file is not
   /// there or no app would open it.
   static Future<bool> openSong(String trackId) async {
-    if (!supported) return false;
+    if (!supported || !AudioDownloadService.isSafeKey(trackId)) return false;
     try {
       if (Platform.isAndroid) {
         return await _channel
@@ -61,12 +61,14 @@ class AudioFolder {
       final file = File(path);
       if (await file.exists()) {
         if (Platform.isMacOS) {
-          // 'open -R <file>' reveals and selects the file in Finder
-          final res = await Process.run('open', ['-R', path]);
-          return res.exitCode == 0;
+          return await _channel.invokeMethod<bool>(
+                'openAudioFile',
+                {'id': trackId, 'path': path},
+              ) ??
+              false;
         } else if (Platform.isWindows) {
           final res = await Process.run('explorer.exe', ['/select,', path]);
-          return res.exitCode == 0;
+          return res.exitCode == 0 || res.exitCode == 1;
         } else if (Platform.isLinux) {
           final res = await Process.run('xdg-open', [file.parent.path]);
           return res.exitCode == 0;
@@ -94,11 +96,14 @@ class AudioFolder {
       }
 
       if (Platform.isMacOS) {
-        final res = await Process.run('open', [folder]);
-        return res.exitCode == 0;
+        return await _channel.invokeMethod<bool>(
+              'openAudioFolder',
+              {'path': folder},
+            ) ??
+            false;
       } else if (Platform.isWindows) {
         final res = await Process.run('explorer.exe', [folder]);
-        return res.exitCode == 0;
+        return res.exitCode == 0 || res.exitCode == 1;
       } else if (Platform.isLinux) {
         final res = await Process.run('xdg-open', [folder]);
         return res.exitCode == 0;

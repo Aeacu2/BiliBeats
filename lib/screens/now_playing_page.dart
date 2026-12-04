@@ -93,12 +93,12 @@ class NowPlayingPage extends StatefulWidget {
 }
 
 class _NowPlayingPageState extends State<NowPlayingPage> {
-  BiliBeatsAudioHandler get _handler => AppServices.instance.handler;
+  late final BiliBeatsAudioHandler _handler;
   LyricsController get _lyrics => AppServices.instance.lyrics;
 
-  late final ValueNotifier<Duration> _position =
-      ValueNotifier(_handler.position);
+  late final ValueNotifier<Duration> _position;
   StreamSubscription<Duration>? _positionSub;
+  final GlobalKey _lyricsViewKey = GlobalKey();
 
   bool _showLyrics = false;
 
@@ -110,6 +110,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
   @override
   void initState() {
     super.initState();
+    _handler = AppServices.instance.handler;
+    _position = ValueNotifier(_handler.position);
     _positionSub = _handler.positionStream
         .listen((position) => _position.value = position);
     _handler.nowPlaying.addListener(_onTrackChanged);
@@ -162,16 +164,16 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     if (track == null) return;
     // Held while choosing too: the song being judged should not change.
     final release = _handler.holdAutoAdvance();
-    final action = await LyricsSheet.show(context, track);
-    if (!mounted || action != LyricsSheetAction.calibrate) {
-      release();
-      return;
+    var handedOff = false;
+    try {
+      final action = await LyricsSheet.show(context, track);
+      if (!mounted || action != LyricsSheetAction.calibrate) return;
+      if (_handler.currentTrack?.id != track.id) return;
+      _startCalibration(track, release);
+      handedOff = true;
+    } finally {
+      if (!handedOff) release();
     }
-    if (_handler.currentTrack?.id != track.id) {
-      release();
-      return;
-    }
-    _startCalibration(track, release);
   }
 
   void _startCalibration(Track track, VoidCallback release) {
@@ -253,6 +255,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
   static const double _reach = 12;
 
   Widget _player(Track track) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.accessibleNavigationOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         final space = _Spacing.of(
@@ -267,7 +271,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                 padding: EdgeInsets.fromLTRB(
                     _gutter, space.aboveArt, _gutter, space.belowArt),
                 child: AnimatedSwitcher(
-                  duration: AppMotion.base,
+                  duration: reduceMotion ? Duration.zero : AppMotion.base,
                   switchInCurve: AppMotion.standard,
                   switchOutCurve: AppMotion.standardReverse,
                   child: _showLyrics
@@ -429,6 +433,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                 onFind: _openLyricsSheet, onBack: _toggleLyrics);
           case LyricsStatus.ready:
             final view = LyricsView(
+              key: _lyricsViewKey,
               lyrics: state.lyrics,
               position: _position,
               playing: _handler.playingNotifier,
@@ -452,6 +457,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
 
   Widget _titleRow(Track track) {
     final library = AppServices.instance.library;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.accessibleNavigationOf(context);
     return Row(
       children: [
         const SizedBox(width: _reach),
@@ -491,7 +498,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                 await DatabaseService.toggleFavorite(track);
               },
               icon: AnimatedSwitcher(
-                duration: AppMotion.fast,
+                duration: reduceMotion ? Duration.zero : AppMotion.fast,
                 transitionBuilder: (child, animation) =>
                     ScaleTransition(scale: animation, child: child),
                 child: Icon(
@@ -666,7 +673,7 @@ class _Artwork extends StatelessWidget {
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(AppRadius.lg),
                     child: AnimatedSwitcher(
-                      duration: AppMotion.base,
+                      duration: reduceMotion ? Duration.zero : AppMotion.base,
                       child: CachedCoverImage(
                         key: ValueKey('${track.id}${track.coverUrl}'),
                         url: track.coverUrl,
@@ -756,30 +763,49 @@ class _SleepBadge extends StatelessWidget {
       valueListenable: handler.sleepTimerNotifier,
       builder: (context, sleep, _) {
         if (!sleep.isActive) return const SizedBox.shrink();
-        return Material(
-          color: AppColors.white10,
-          shape: const StadiumBorder(),
-          child: InkWell(
-            customBorder: const StadiumBorder(),
-            onTap: () => SleepTimerSheet.show(context),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.bedtime_rounded,
-                      size: 14, color: AppColors.textSecondary),
-                  const SizedBox(width: 6),
-                  Text(
-                    sleep.mode == SleepTimerMode.endOfTrack
-                        ? '播完本首'
-                        : formatDuration(sleep.remaining),
-                    style: AppTypography.caption.copyWith(
-                      color: AppColors.textSecondary,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+        return Semantics(
+          button: true,
+          label: '睡眠定时',
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              customBorder: const StadiumBorder(),
+              onTap: () => SleepTimerSheet.show(context),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                child: Center(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: DecoratedBox(
+                    decoration: const ShapeDecoration(
+                      color: AppColors.white10,
+                      shape: StadiumBorder(),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 6),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.bedtime_rounded,
+                              size: 14, color: AppColors.textSecondary),
+                          const SizedBox(width: 6),
+                          Text(
+                            sleep.mode == SleepTimerMode.endOfTrack
+                                ? '播完本首'
+                                : formatDuration(sleep.remaining),
+                            style: AppTypography.caption.copyWith(
+                              color: AppColors.textSecondary,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures()
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -799,6 +825,8 @@ class _PlayButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.accessibleNavigationOf(context);
     return Material(
       color: AppColors.textPrimary,
       shape: const CircleBorder(),
@@ -811,7 +839,7 @@ class _PlayButton extends StatelessWidget {
           child: Tooltip(
             message: playing ? '暂停' : '播放',
             child: AnimatedSwitcher(
-              duration: AppMotion.instant,
+              duration: reduceMotion ? Duration.zero : AppMotion.instant,
               transitionBuilder: (child, animation) =>
                   ScaleTransition(scale: animation, child: child),
               child: Icon(

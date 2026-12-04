@@ -10,6 +10,9 @@ import 'prefs.dart';
 class FavoriteScan {
   FavoriteScan(this.folderId, this.account);
 
+  static const int _maxPages = 250;
+  static const int _maxEmptyPages = 10;
+
   final int folderId;
   final BiliAccount account;
   final List<Track> _tracks = [];
@@ -21,7 +24,11 @@ class FavoriteScan {
   List<Track> get tracks => List.unmodifiable(_tracks);
 
   Future<void> read({void Function()? onProgress}) async {
+    var emptyPages = 0;
     while (!complete && !cancelled) {
+      if (_page > _maxPages) {
+        throw const BiliApiException('收藏夹页数过多，请重试');
+      }
       if (!identical(BiliAccountStore.current.value, account)) {
         throw const BiliApiException('账号已更改，请重新打开收藏夹');
       }
@@ -34,8 +41,15 @@ class FavoriteScan {
       for (final track in page.tracks) {
         if (_ids.add(track.id)) _tracks.add(track);
       }
-      if (page.hasMore && page.tracks.isNotEmpty && _tracks.length == before) {
-        throw const BiliApiException('收藏夹分页重复，请重试');
+      if (page.hasMore && _tracks.length == before) {
+        if (page.tracks.isNotEmpty) {
+          throw const BiliApiException('收藏夹分页重复，请重试');
+        }
+        if (++emptyPages >= _maxEmptyPages) {
+          throw const BiliApiException('收藏夹连续空页过多，请重试');
+        }
+      } else {
+        emptyPages = 0;
       }
       _page++;
       complete = !page.hasMore;

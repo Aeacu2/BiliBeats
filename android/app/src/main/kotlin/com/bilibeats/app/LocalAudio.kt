@@ -36,6 +36,7 @@ object LocalAudio {
         }
         val name = displayName(context, uri)
         val target = File(audioDir(context), "incoming_${UUID.randomUUID()}.part")
+        var keepFile = false
         try {
             val digest = MessageDigest.getInstance("SHA-1")
             var size = 0L
@@ -49,7 +50,6 @@ object LocalAudio {
                         if (read < 0) break
                         size += read
                         if (size > MAX_BYTES) {
-                            target.delete()
                             return failure(name, "too large")
                         }
                         digest.update(buffer, 0, read)
@@ -58,7 +58,6 @@ object LocalAudio {
                 }
             }
             if (size == 0L) {
-                target.delete()
                 return failure(name, "empty")
             }
             val retriever = MediaMetadataRetriever()
@@ -66,10 +65,19 @@ object LocalAudio {
                 retriever.setDataSource(target.path)
                 fun tag(key: Int) = retriever.extractMetadata(key)?.trim()?.ifEmpty { null }
                 if (tag(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) != "yes") {
-                    target.delete()
                     return failure(name, "not audio")
                 }
-                val picture = retriever.embeddedPicture
+                val picture = try {
+                    retriever.embeddedPicture?.takeIf {
+                        it.isNotEmpty() && it.size <= MAX_PICTURE_BYTES
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+                val durationMs = tag(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()
+                    ?.takeIf { it >= 0L }
+                keepFile = true
                 return mapOf(
                     "path" to target.path,
                     "hash" to digest.digest().joinToString("") { "%02x".format(it) },
@@ -80,16 +88,24 @@ object LocalAudio {
                             ?: tag(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
                         ),
                     "album" to tag(MediaMetadataRetriever.METADATA_KEY_ALBUM),
-                    "durationMs" to
-                        tag(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull(),
-                    "picture" to picture?.takeIf { it.size <= MAX_PICTURE_BYTES },
+                    "durationMs" to durationMs,
+                    "picture" to picture,
                 )
             } finally {
-                retriever.release()
+                try {
+                    retriever.release()
+                } catch (_: Throwable) {
+                }
             }
-        } catch (e: Exception) {
-            target.delete()
-            return failure(name, e.javaClass.simpleName)
+        } catch (t: Throwable) {
+            return failure(name, t.javaClass.simpleName.ifEmpty { "error" })
+        } finally {
+            if (!keepFile) {
+                try {
+                    target.delete()
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 
@@ -101,12 +117,13 @@ object LocalAudio {
             context.contentResolver.query(
                 uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
             )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val name = cursor.getString(0)
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0 && cursor.moveToFirst()) {
+                    val name = cursor.getString(index)
                     if (!name.isNullOrBlank()) return name
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         return uri.lastPathSegment?.substringAfterLast('/')
     }

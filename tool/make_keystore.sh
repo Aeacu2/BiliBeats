@@ -74,8 +74,12 @@ umask 077
 # printf '%s', not a heredoc: an unquoted heredoc would shell-expand a
 # password containing $ or backticks, and a quoted one writes the literal
 # text "$PASS". A .properties file reads a backslash as an escape, so each
-# one in the password is doubled.
+# one in the password is doubled, and leading whitespace is escaped so
+# Properties.load() does not strip it.
 ESCAPED="${PASS//\\/\\\\}"
+if [[ "$ESCAPED" == [[:space:]]* ]]; then
+  ESCAPED="\\$ESCAPED"
+fi
 {
   printf 'storeFile=%s\n' "bilibeats-release.jks"
   printf 'storePassword=%s\n' "$ESCAPED"
@@ -85,8 +89,9 @@ ESCAPED="${PASS//\\/\\\\}"
 unset PASS ESCAPED
 chmod 600 "$KEYSTORE"
 
+MODE=$(stat -f '%Lp' "$PROPS" 2>/dev/null || stat -c '%a' "$PROPS" 2>/dev/null || echo 'unknown')
 echo
-echo "Wrote $PROPS (mode $(stat -f '%Lp' "$PROPS"))."
+echo "Wrote $PROPS (mode $MODE)."
 echo "Verify the build picks it up:"
 echo "  tool/build_release.sh"
 echo "  # then confirm the signer is no longer 'Android Debug':"

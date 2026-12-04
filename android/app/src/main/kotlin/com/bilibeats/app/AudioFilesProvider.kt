@@ -31,9 +31,16 @@ class AudioFilesProvider : DocumentsProvider() {
 
         fun authority(context: Context) = "${context.packageName}.audiofiles"
 
+        private val cacheLock = Any()
+        private var namesStamp: Pair<Long, Long>? = null
+        private var namesCache: Map<String, String> = emptyMap()
+
         /// Tells a Files app showing the folder to list it again: a song
         /// was downloaded, deleted or renamed.
         fun notifyChanged(context: Context) {
+            synchronized(cacheLock) {
+                namesStamp = null
+            }
             context.contentResolver.notifyChange(
                 DocumentsContract.buildChildDocumentsUri(authority(context), FOLDER_ID),
                 null,
@@ -94,25 +101,24 @@ class AudioFilesProvider : DocumentsProvider() {
             val id = name.removePrefix("audio_").removeSuffix(".m4a")
             if (!SAFE_ID.matches(id)) continue
             if ("audio_$id.ready" !in names) continue
+            // Snapshot lastModified before sorting so concurrent writes cannot
+            // mutate keys mid-TimSort.
             ready.add(Triple(id, file, file.lastModified()))
         }
         return ready.sortedByDescending { it.third }
             .associateTo(LinkedHashMap()) { (id, file, _) -> id to file }
     }
 
-    private var namesStamp = -1L
-    private var namesCache: Map<String, String> = emptyMap()
-
     /// "歌名 - 歌手" for each song the library has named, else the video's
     /// title — read from the library file, re-read when it changes.
-    @Synchronized
-    private fun names(): Map<String, String> {
+    private fun names(): Map<String, String> = synchronized(cacheLock) {
         val file = File(docs(), "bilibeat_downloaded.json")
-        val stamp = if (file.exists()) file.lastModified() else 0L
+        val exists = file.exists()
+        val stamp = if (exists) file.lastModified() to file.length() else 0L to 0L
         if (stamp == namesStamp) return namesCache
         val names = HashMap<String, String>()
         try {
-            if (file.exists()) {
+            if (exists) {
                 val text = file.readText()
                 // Written in an envelope ({"schema_version", "data"}), or bare
                 // by versions before it.
@@ -135,28 +141,33 @@ class AudioFilesProvider : DocumentsProvider() {
                     }
                 }
             }
+            namesStamp = stamp
+            namesCache = names
+            return names
         } catch (_: Exception) {
-            // Unreadable right now (mid-write): ids stand in until next time.
+            // Unreadable right now (mid-write): retry on next call.
+            return namesCache
         }
-        namesStamp = stamp
-        namesCache = names
-        return names
     }
 
     /// What kind of audio each song is, by id: a download is always
     /// MPEG-4, a song imported from the phone whatever it was (it is kept
     /// under the same `.m4a` name; players go by the content).
-    private val kinds = HashMap<String, Pair<String, String>>()
+    private val kinds = HashMap<String, Pair<Pair<Long, Long>, Pair<String, String>>>()
 
     @Synchronized
     private fun kindOf(id: String, file: File): Pair<String, String> {
-        kinds[id]?.let { return it }
+        val stamp = file.lastModified() to file.length()
+        kinds[id]?.let { (cachedStamp, kind) ->
+            if (cachedStamp == stamp) return kind
+        }
         val head = ByteArray(12)
         val read = try {
             file.inputStream().use { it.read(head) }
         } catch (_: Exception) {
             -1
         }
+        if (read < 0) return "m4a" to "audio/mp4"
         fun at(offset: Int, text: String) = read >= offset + text.length &&
             String(head, offset, text.length, Charsets.ISO_8859_1) == text
         val kind = when {
@@ -169,7 +180,7 @@ class AudioFilesProvider : DocumentsProvider() {
             at(0, "RIFF") && at(8, "WAVE") -> "wav" to "audio/wav"
             else -> "m4a" to "audio/mp4"
         }
-        kinds[id] = kind
+        kinds[id] = stamp to kind
         return kind
     }
 
@@ -275,8 +286,12 @@ class AudioFilesProvider : DocumentsProvider() {
         return cursor
     }
 
-    override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean =
-        parentDocumentId == FOLDER_ID && documentId.startsWith(FILE_PREFIX)
+    override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean {
+        if (parentDocumentId != FOLDER_ID || !documentId.startsWith(FILE_PREFIX)) return false
+        val id = documentId.removePrefix(FILE_PREFIX)
+        val ctx = context ?: return false
+        return SAFE_ID.matches(id) && isSong(ctx, id)
+    }
 
     override fun openDocument(
         documentId: String,

@@ -34,47 +34,68 @@ class _AccountOptions extends StatefulWidget {
 }
 
 class _AccountOptionsState extends State<_AccountOptions> {
+  late BiliAccount _account = widget.account;
   bool? _history;
-  bool? _backup;
   bool _backupBusy = false;
+  bool _loggingOut = false;
 
   @override
   void initState() {
     super.initState();
+    BiliAccountStore.current.addListener(_onAccountChanged);
     unawaited(_load());
     // A refused session is expired by the SDK; network trouble keeps it.
-    unawaited(BilibiliSdk.accountFor(widget.account.cookies));
+    unawaited(BilibiliSdk.accountFor(_account.cookies));
+  }
+
+  @override
+  void dispose() {
+    BiliAccountStore.current.removeListener(_onAccountChanged);
+    super.dispose();
+  }
+
+  void _onAccountChanged() {
+    if (!mounted || _loggingOut) return;
+    final current = BiliAccountStore.current.value;
+    if (current == null || current.mid != _account.mid) {
+      final route = ModalRoute.of(context);
+      if (route != null && route.isCurrent) {
+        Navigator.of(context).pop();
+      } else if (route != null && route.isActive) {
+        Navigator.of(context).removeRoute(route);
+      }
+      return;
+    }
+    if (!identical(current, _account)) {
+      setState(() => _account = current);
+    }
   }
 
   Future<void> _load() async {
     final enabled = await BiliAccountStore.historyEnabled();
-    final backup = await DownloadFavorites.enabled(widget.account);
     if (mounted) {
       setState(() {
         _history = enabled;
-        _backup = backup;
       });
     }
   }
 
-  Future<void> _setBackup(bool enabled) async {
+  Future<void> _syncDownloads() async {
+    if (_backupBusy) return;
     setState(() => _backupBusy = true);
     try {
-      if (enabled) {
-        await DownloadFavorites.enable(widget.account);
-        if (mounted) setState(() => _backup = true);
-        await DownloadFavorites.sync(widget.account);
-      } else {
-        await DownloadFavorites.disable(widget.account);
-        if (mounted) setState(() => _backup = false);
-      }
+      await DownloadFavorites.enable(_account);
+      await DownloadFavorites.sync(_account);
       if (mounted) {
-        showAppSnackBar(ScaffoldMessenger.of(context),
-            message: enabled ? '下载视频已同步到收藏夹' : '已关闭自动同步');
+        showAppToast(context, message: '下载视频已同步到 B 站收藏夹');
       }
     } catch (e) {
+      debugPrint('Download backup sync failed: $e');
       if (mounted) {
-        showAppSnackBar(ScaffoldMessenger.of(context), message: '同步未完成：$e');
+        showAppToast(
+          context,
+          message: e is BiliApiException ? e.message : '同步未完成，请重试',
+        );
       }
     } finally {
       if (mounted) setState(() => _backupBusy = false);
@@ -85,27 +106,23 @@ class _AccountOptionsState extends State<_AccountOptions> {
   Widget build(BuildContext context) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SheetTitle(
-              widget.account.name.isEmpty ? '哔哩哔哩' : widget.account.name),
+          SheetTitle(_account.name.isEmpty ? '哔哩哔哩' : _account.name),
           SheetAction(
               icon: Icons.star_outline_rounded,
-              label: '导入收藏夹 / 检查更新',
+              label: 'B 站收藏夹 → BiliBeats',
               onTap: () => showAppSheet<void>(context,
                   expand: true,
-                  builder: (_) =>
-                      FavoriteFoldersSheet(account: widget.account))),
-          SwitchListTile(
-            title: const Text('备份下载到 B 站收藏夹', style: AppTypography.body),
-            subtitle: const Text('保存视频，不包含本地文件和分 P 选择'),
-            value: _backup ?? false,
-            onChanged: _backup == null || _backupBusy ? null : _setBackup,
+                  builder: (_) => FavoriteFoldersSheet(account: _account))),
+          SheetAction(
+            icon: Icons.cloud_upload_outlined,
+            label: _backupBusy ? '正在同步下载…' : '已下载视频 → B 站收藏夹',
+            onTap: _backupBusy ? null : _syncDownloads,
           ),
-          if (_backup == true)
-            SheetAction(
-              icon: Icons.sync_rounded,
-              label: '立即同步下载',
-              onTap: _backupBusy ? null : () => _setBackup(true),
-            ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text('手动同步，只添加视频。下载备份保存在「BiliBeats 下载」收藏夹，不包含本地文件和分 P 选择。',
+                style: AppTypography.caption),
+          ),
           SwitchListTile(
             title: const Text('根据观看历史推荐', style: AppTypography.body),
             value: _history ?? false,
@@ -113,8 +130,7 @@ class _AccountOptionsState extends State<_AccountOptions> {
                 ? null
                 : (value) async {
                     setState(() => _history = value);
-                    await BiliAccountStore.setHistoryEnabled(
-                        widget.account, value);
+                    await BiliAccountStore.setHistoryEnabled(_account, value);
                   },
           ),
           SheetAction(
@@ -126,8 +142,18 @@ class _AccountOptionsState extends State<_AccountOptions> {
                     title: '退出哔哩哔哩账号？', confirm: '退出')) {
                   return;
                 }
-                await BiliLogin.logOut();
-                if (context.mounted) Navigator.pop(context);
+                _loggingOut = true;
+                try {
+                  await BiliLogin.logOut();
+                } finally {
+                  _loggingOut = false;
+                }
+                if (context.mounted) {
+                  final route = ModalRoute.of(context);
+                  if (route != null && route.isActive) {
+                    Navigator.of(context).pop();
+                  }
+                }
               }),
           const SizedBox(height: 8),
         ],
@@ -142,8 +168,37 @@ class FavoriteFoldersSheet extends StatefulWidget {
 }
 
 class _FavoriteFoldersSheetState extends State<FavoriteFoldersSheet> {
-  late Future<List<({int id, String title, int count})>?> _folders =
-      BilibiliSdk.favoriteFolders(widget.account.mid);
+  late Future<List<({int id, String title, int count})>?> _folders;
+  final Set<int> _linked = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _folders = _fetchFolders();
+  }
+
+  Future<List<({int id, String title, int count})>?> _fetchFolders() async {
+    final folders = await BilibiliSdk.favoriteFolders(widget.account.mid);
+    if (folders != null) {
+      await _loadLinked(folders);
+    }
+    return folders;
+  }
+
+  Future<void> _loadLinked(
+      List<({int id, String title, int count})> folders) async {
+    final results = await Future.wait([
+      for (final folder in folders)
+        BiliFavorites.isLinked(widget.account.mid, folder.id),
+    ]);
+    if (!mounted) return;
+    _linked
+      ..clear()
+      ..addAll([
+        for (var i = 0; i < folders.length; i++)
+          if (results[i]) folders[i].id,
+      ]);
+  }
 
   @override
   Widget build(BuildContext context) => Column(children: [
@@ -160,8 +215,7 @@ class _FavoriteFoldersSheetState extends State<FavoriteFoldersSheet> {
               return Center(
                   child: TextButton(
                       onPressed: () => setState(() {
-                            _folders =
-                                BilibiliSdk.favoriteFolders(widget.account.mid);
+                            _folders = _fetchFolders();
                           }),
                       child: const Text('无法读取收藏夹，重试')));
             }
@@ -170,27 +224,25 @@ class _FavoriteFoldersSheetState extends State<FavoriteFoldersSheet> {
                 itemCount: folders.length,
                 itemBuilder: (context, i) {
                   final folder = folders[i];
-                  return FutureBuilder<bool>(
-                    future:
-                        BiliFavorites.isLinked(widget.account.mid, folder.id),
-                    builder: (context, linked) => SheetAction(
-                      icon: Icons.folder_outlined,
-                      label: folder.title,
-                      trailing: Text(
-                          '${folder.count}${linked.data == true ? ' · 已导入' : ''}',
-                          style: AppTypography.caption),
-                      onTap: folder.count == 0
-                          ? null
-                          : () async {
-                              await showAppSheet<void>(context,
-                                  expand: true,
-                                  builder: (_) => FavoriteImportSheet(
-                                      account: widget.account,
-                                      folderId: folder.id,
-                                      folderName: folder.title));
-                              if (mounted) setState(() {});
-                            },
-                    ),
+                  final linked = _linked.contains(folder.id);
+                  return SheetAction(
+                    icon: Icons.folder_outlined,
+                    label: folder.title,
+                    trailing: Text('${folder.count}${linked ? ' · 已导入' : ''}',
+                        style: AppTypography.caption),
+                    onTap: folder.count == 0
+                        ? null
+                        : () async {
+                            await showAppSheet<void>(context,
+                                expand: true,
+                                builder: (_) => FavoriteImportSheet(
+                                    account: widget.account,
+                                    folderId: folder.id,
+                                    folderName: folder.title));
+                            if (!mounted) return;
+                            await _loadLinked(folders);
+                            if (mounted) setState(() {});
+                          },
                   );
                 });
           },
@@ -273,9 +325,13 @@ class _FavoriteImportSheetState extends State<FavoriteImportSheet> {
         throw const BiliApiException('视频已失效');
       }
       setState(() => _parts[track.bvid] = parts);
-    } catch (_) {
+    } catch (e) {
+      debugPrint('Expand video parts failed: $e');
       if (mounted) {
-        showAppSnackBar(ScaffoldMessenger.of(context), message: '分P读取失败，请重试');
+        showAppToast(
+          context,
+          message: e is BiliApiException ? e.message : '分P读取失败，请重试',
+        );
       }
     } finally {
       if (mounted) setState(() => _expanding.remove(track.bvid));
@@ -294,16 +350,20 @@ class _FavoriteImportSheetState extends State<FavoriteImportSheet> {
           recommend: _recommend,
           download: _download);
       if (!mounted) return;
-      final messenger = ScaffoldMessenger.of(context);
+      showAppToast(
+        context,
+        message: result.queued > 0
+            ? '已加入歌单，${result.queued} 首加入下载队列'
+            : '已更新歌单「${widget.folderName}」',
+      );
       Navigator.pop(context);
-      showAppSnackBar(messenger,
-          message: result.queued > 0
-              ? '已加入歌单，${result.queued} 首加入下载队列'
-              : '已更新歌单「${widget.folderName}」');
-    } catch (_) {
+    } catch (e) {
+      debugPrint('Favorite import failed: $e');
       if (mounted) {
-        showAppSnackBar(ScaffoldMessenger.of(context),
-            message: '导入失败，请重试或重新登录');
+        showAppToast(
+          context,
+          message: e is BiliApiException ? e.message : '导入失败，请重试或重新登录',
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);

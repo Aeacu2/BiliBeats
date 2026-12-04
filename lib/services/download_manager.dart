@@ -122,9 +122,8 @@ class DownloadManager {
 
   /// Calls off a download in progress.
   void cancelDownload(String trackId) {
-    if (_pendingIsDownloadedCheck.contains(trackId)) {
-      _cancelledPending.add(trackId);
-    }
+    _cancelSeq[trackId] = (_cancelSeq[trackId] ?? 0) + 1;
+    _downloads[trackId]?.cancelled = true;
     final task = _tasks[trackId];
     if (task != null) AudioDownloadService.cancel(task.track);
   }
@@ -138,39 +137,85 @@ class DownloadManager {
     _notify(trackId);
   }
 
-  // Guards double-tap while isDownloaded check is in flight.
-  final Set<String> _pendingIsDownloadedCheck = {};
-  final Set<String> _cancelledPending = {};
-  final Map<String, Future<void>> _downloads = {};
+  final Map<String, int> _cancelSeq = {};
+  final Map<String, _ActiveDownload> _downloads = {};
+
+  static bool _canCoalesce(_ActiveDownload existing,
+      {required bool force, required int? minimumQualityRank}) {
+    if (existing.cancelled) return false;
+    final forceOk = !force || existing.force;
+    final rankOk = minimumQualityRank == null ||
+        (existing.minimumQualityRank != null &&
+            existing.minimumQualityRank! >= minimumQualityRank);
+    return forceOk && rankOk;
+  }
 
   /// Starts downloading [track] (idempotent). Observe progress via [updates].
   /// If [force] is true, redownloads even if the file is already on disk.
+  /// Never coalesces a forced or higher-[minimumQualityRank] request onto a
+  /// weaker or cancelled in-flight download.
   Future<void> startDownload(Track track,
-          {bool force = false, int? minimumQualityRank}) =>
-      _downloads[track.id] ??= _startDownload(track,
-              force: force, minimumQualityRank: minimumQualityRank)
-          .whenComplete(() {
-        _downloads.remove(track.id);
+      {bool force = false, int? minimumQualityRank}) {
+    final existing = _downloads[track.id];
+    if (existing != null &&
+        _canCoalesce(existing,
+            force: force, minimumQualityRank: minimumQualityRank)) {
+      return existing.future;
+    }
+    if (existing == null) {
+      final request = _ActiveDownload(
+        force: force,
+        minimumQualityRank: minimumQualityRank,
+      );
+      late final Future<void> future;
+      future = _startDownload(track, request).whenComplete(() {
+        if (identical(_downloads[track.id], request)) {
+          _downloads.remove(track.id);
+        }
       });
+      request.future = future;
+      _downloads[track.id] = request;
+      return future;
+    }
+    return _waitAndStart(track,
+        force: force, minimumQualityRank: minimumQualityRank);
+  }
 
-  Future<void> _startDownload(Track track,
-      {bool force = false, int? minimumQualityRank}) async {
+  Future<void> _waitAndStart(Track track,
+      {required bool force, required int? minimumQualityRank}) async {
+    final myCancelSeq = _cancelSeq[track.id] ?? 0;
+    while (true) {
+      final existing = _downloads[track.id];
+      if ((_cancelSeq[track.id] ?? 0) != myCancelSeq) return;
+      if (existing == null) {
+        return startDownload(track,
+            force: force, minimumQualityRank: minimumQualityRank);
+      }
+      if (_canCoalesce(existing,
+          force: force, minimumQualityRank: minimumQualityRank)) {
+        return existing.future;
+      }
+      try {
+        await existing.future;
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _startDownload(Track track, _ActiveDownload request) async {
     if (_tasks.containsKey(track.id)) return;
-    if (!force) {
-      if (_pendingIsDownloadedCheck.contains(track.id)) return;
-      _pendingIsDownloadedCheck.add(track.id);
+    if (!request.force) {
       bool alreadyDownloaded = false;
       try {
         alreadyDownloaded = await AudioDownloadService.isDownloaded(track);
       } catch (_) {
         alreadyDownloaded = false;
       }
-      _pendingIsDownloadedCheck.remove(track.id);
-      if (_cancelledPending.remove(track.id)) return;
+      if (request.cancelled) return;
       // If another call claimed the slot while we checked, bail.
       if (_tasks.containsKey(track.id)) return;
       if (alreadyDownloaded) return;
     } else {
+      if (request.cancelled) return;
       if (_tasks.containsKey(track.id)) return;
     }
     // Claim the slot synchronously after the check, before any further await.
@@ -181,7 +226,7 @@ class DownloadManager {
     TrackNaming.prepare(track);
     try {
       await AudioDownloadService.ensureDownloaded(track,
-          force: force, minimumQualityRank: minimumQualityRank);
+          force: request.force, minimumQualityRank: request.minimumQualityRank);
     } on DownloadCancelled {
       // Called off: not a failure to offer a retry for.
     } catch (e) {
@@ -190,8 +235,8 @@ class DownloadManager {
         track: track,
         error: '$e',
         failedAt: DateTime.now(),
-        force: force,
-        minimumQualityRank: minimumQualityRank,
+        force: request.force,
+        minimumQualityRank: request.minimumQualityRank,
       );
       if (!_errorController.isClosed) {
         _errorController.add((track: track, error: '$e'));
@@ -231,4 +276,16 @@ class DownloadManager {
   void _notify(String trackId) {
     if (!_controller.isClosed) _controller.add(trackId);
   }
+}
+
+class _ActiveDownload {
+  final bool force;
+  final int? minimumQualityRank;
+  bool cancelled = false;
+  late final Future<void> future;
+
+  _ActiveDownload({
+    required this.force,
+    required this.minimumQualityRank,
+  });
 }

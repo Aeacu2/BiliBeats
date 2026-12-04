@@ -31,9 +31,12 @@ class SleepTimerSheet extends StatelessWidget {
       if (mode != SleepTimerMode.off) Navigator.of(context).pop();
     }
 
-    return ValueListenableBuilder<SleepTimerState>(
-      valueListenable: handler.sleepTimerNotifier,
-      builder: (context, state, _) {
+    return ListenableBuilder(
+      listenable:
+          Listenable.merge([handler.sleepTimerNotifier, handler.nowPlaying]),
+      builder: (context, _) {
+        final state = handler.sleepTimerNotifier.value;
+        final hasTrack = handler.nowPlaying.value != null;
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -70,7 +73,8 @@ class SleepTimerSheet extends StatelessWidget {
                   _Choice(
                     label: '播完本首',
                     selected: state.mode == SleepTimerMode.endOfTrack,
-                    onTap: () => set(SleepTimerMode.endOfTrack),
+                    onTap:
+                        hasTrack ? () => set(SleepTimerMode.endOfTrack) : null,
                   ),
                 ],
               ),
@@ -85,7 +89,7 @@ class SleepTimerSheet extends StatelessWidget {
 class _Choice extends StatelessWidget {
   final String label;
   final bool selected;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   const _Choice({
     required this.label,
@@ -95,19 +99,29 @@ class _Choice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final enabled = onTap != null;
+    final textColor = selected
+        ? AppColors.background
+        : (enabled ? AppColors.textPrimary : AppColors.textFaint);
     return Material(
       color: selected ? AppColors.textPrimary : AppColors.fieldFill,
       shape: const StadiumBorder(),
       child: InkWell(
         customBorder: const StadiumBorder(),
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-          child: Text(
-            label,
-            style: AppTypography.body.copyWith(
-              fontWeight: FontWeight.w500,
-              color: selected ? AppColors.background : AppColors.textPrimary,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Center(
+            widthFactor: 1.0,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+              child: Text(
+                label,
+                style: AppTypography.body.copyWith(
+                  fontWeight: FontWeight.w500,
+                  color: textColor,
+                ),
+              ),
             ),
           ),
         ),

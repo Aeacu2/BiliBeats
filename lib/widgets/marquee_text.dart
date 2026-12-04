@@ -78,7 +78,8 @@ class _MarqueeTextState extends State<MarqueeText>
   // Cached measurement so we do not re-run a TextPainter on every build.
   String? _measuredText;
   TextStyle? _measuredStyle;
-  double _measuredScale = 1.0;
+  TextScaler? _measuredScaler;
+  TextDirection? _measuredDirection;
   Size _measuredSize = Size.zero;
 
   // Cycle geometry, recomputed in build; read by the animation callback.
@@ -86,6 +87,7 @@ class _MarqueeTextState extends State<MarqueeText>
 
   @override
   void dispose() {
+    _syncGeneration++;
     _dwellTimer?.cancel();
     _controller.dispose();
     super.dispose();
@@ -107,21 +109,24 @@ class _MarqueeTextState extends State<MarqueeText>
   }
 
   Size _measure(BuildContext context, TextStyle style) {
-    final scale = MediaQuery.textScalerOf(context).scale(1.0);
+    final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
     if (_measuredText == widget.text &&
         _measuredStyle == style &&
-        _measuredScale == scale) {
+        _measuredScaler == scaler &&
+        _measuredDirection == direction) {
       return _measuredSize;
     }
     final painter = TextPainter(
       text: TextSpan(text: widget.text, style: style),
       maxLines: 1,
-      textDirection: Directionality.of(context),
-      textScaler: MediaQuery.textScalerOf(context),
+      textDirection: direction,
+      textScaler: scaler,
     )..layout();
     _measuredText = widget.text;
     _measuredStyle = style;
-    _measuredScale = scale;
+    _measuredScaler = scaler;
+    _measuredDirection = direction;
     _measuredSize = painter.size;
     painter.dispose();
     return _measuredSize;
@@ -132,7 +137,7 @@ class _MarqueeTextState extends State<MarqueeText>
   /// it touches no layout-affecting state, so it cannot shift the parent.
   void _syncController({required bool shouldRun, required Duration cycle}) {
     if (!mounted) return;
-    if (!shouldRun) {
+    if (!shouldRun || cycle <= Duration.zero) {
       if (_controller.isAnimating) _controller.stop();
       if (_controller.value != 0) _controller.value = 0;
       return;
@@ -171,11 +176,12 @@ class _MarqueeTextState extends State<MarqueeText>
 
         // Only overflowing text scrolls; text that fits is simply drawn.
         // Respect accessibility: when animations are disabled, never scroll.
-        final disableAnimations =
-            MediaQuery.maybeOf(context)?.disableAnimations ?? false;
-        final accessibleNav =
-            MediaQuery.maybeOf(context)?.accessibleNavigation ?? false;
-        final shouldAnimate = !disableAnimations && !accessibleNav;
+        final disableAnimations = MediaQuery.disableAnimationsOf(context);
+        final accessibleNav = MediaQuery.accessibleNavigationOf(context);
+        final shouldAnimate = !disableAnimations &&
+            !accessibleNav &&
+            widget.velocity.isFinite &&
+            widget.velocity > 0;
         final overflows = shouldAnimate && textSize.width > maxWidth + 0.5;
         if (!overflows) {
           _scheduleSync(shouldRun: false, cycle: Duration.zero);
@@ -217,16 +223,19 @@ class _MarqueeTextState extends State<MarqueeText>
                   child: child,
                 );
               },
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(widget.text, maxLines: 1, softWrap: false, style: style),
-                  SizedBox(width: widget.gap),
-                  ExcludeSemantics(
-                    child: Text(widget.text,
+              child: Semantics(
+                label: widget.text,
+                excludeSemantics: true,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(widget.text,
                         maxLines: 1, softWrap: false, style: style),
-                  ),
-                ],
+                    SizedBox(width: widget.gap),
+                    Text(widget.text,
+                        maxLines: 1, softWrap: false, style: style),
+                  ],
+                ),
               ),
             ),
           ),
@@ -261,6 +270,7 @@ class _MarqueeTextState extends State<MarqueeText>
   Timer? _dwellTimer;
   String? _dwelledText;
   String? _syncedText;
+  int _syncGeneration = 0;
 
   /// Only queues a post-frame callback when the desired animation state has
   /// actually changed. The mini player rebuilds on every play/pause and track
@@ -274,10 +284,13 @@ class _MarqueeTextState extends State<MarqueeText>
     _syncedText = widget.text;
     _syncedRun = shouldRun;
     _syncedCycle = cycle;
+    final generation = ++_syncGeneration;
     _dwellTimer?.cancel();
     _dwellTimer = null;
     if (!shouldRun) {
+      if (widget.text != _dwelledText) _dwelledText = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || generation != _syncGeneration) return;
         _syncController(shouldRun: false, cycle: Duration.zero);
       });
       return;
@@ -286,13 +299,13 @@ class _MarqueeTextState extends State<MarqueeText>
     // before scrolling. Geometry tweaks for the same text skip the pause.
     if (_dwelledText != widget.text) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
+        if (!mounted || generation != _syncGeneration) return;
         // The new text rests at its start: not wherever the last one had
         // scrolled to.
         _syncController(shouldRun: false, cycle: Duration.zero);
         _dwellTimer?.cancel();
         _dwellTimer = Timer(widget.dwell, () {
-          if (!mounted) return;
+          if (!mounted || generation != _syncGeneration) return;
           _dwelledText = widget.text;
           _syncController(
               shouldRun: true, cycle: _syncedCycle ?? Duration.zero);
@@ -301,6 +314,7 @@ class _MarqueeTextState extends State<MarqueeText>
       return;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || generation != _syncGeneration) return;
       _syncController(shouldRun: shouldRun, cycle: cycle);
     });
   }

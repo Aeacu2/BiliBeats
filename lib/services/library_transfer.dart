@@ -91,7 +91,11 @@ class LibraryTransfer {
   /// What a pasted library may expand to: tens of thousands of songs fit
   /// in a few MB, and a few hundred bytes of crafted text could otherwise
   /// expand until the app runs out of memory.
+  static const int _maxBodyLength = 16 << 20;
   static const int _maxExpanded = 64 << 20;
+  static const int _maxTracks = 50000;
+  static const int _maxPlaylists = 2000;
+  static const int _maxPlaylistMembers = 100000;
 
   static List<int> _inflate(List<int> packed) {
     final out = _CappedSink(_maxExpanded);
@@ -103,57 +107,115 @@ class LibraryTransfer {
     return out.bytes.takeBytes();
   }
 
+  static bool _withinDepthLimit(String json, {int maxDepth = 32}) {
+    var depth = 0;
+    var inString = false;
+    var escaped = false;
+    for (var i = 0; i < json.length; i++) {
+      final c = json.codeUnitAt(i);
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (c == 0x5C) {
+          escaped = true;
+        } else if (c == 0x22) {
+          inString = false;
+        }
+        continue;
+      }
+      if (c == 0x22) {
+        inString = true;
+      } else if (c == 0x7B || c == 0x5B) {
+        if (++depth > maxDepth) return false;
+      } else if (c == 0x7D || c == 0x5D) {
+        if (depth > 0) depth--;
+      }
+    }
+    return true;
+  }
+
   /// The library in [text], or null when it holds none that can be read.
   static LibrarySnapshot? decode(String text) {
     final match = _payload.firstMatch(text);
     if (match == null) return null;
     try {
       final body = match.group(1)!;
+      if (body.length > _maxBodyLength) return null;
       if (_seal(body) != match.group(2)) return null;
-      final json = jsonDecode(utf8.decode(_inflate(base64Url.decode(body))));
+      final jsonText = utf8.decode(_inflate(base64Url.decode(body)));
+      if (!_withinDepthLimit(jsonText)) return null;
+      final json = jsonDecode(jsonText);
       if (json is! Map) return null;
       final tracks = <Track>[];
       final byIndex = <int, Track>{};
       final byId = <String, Track>{};
-      final rawTracks = json['t'] as List? ?? const [];
-      for (var i = 0; i < rawTracks.length; i++) {
-        final raw = rawTracks[i];
-        if (raw is! Map) continue;
-        try {
-          // Only what export writes: no download address (a pasted one
-          // would be fetched as the song), no artwork path of another
-          // device.
-          final map = Map<String, dynamic>.from(raw)
-            ..remove('audioUrl')
-            ..remove('loudness');
-          if (map['coverUrl'] case final String cover
-              when !cover.startsWith('https://') &&
-                  !cover.startsWith('http://')) {
-            map.remove('coverUrl');
+      final rawTracks = json['t'];
+      if (rawTracks is List) {
+        final trackLimit = math.min(rawTracks.length, _maxTracks);
+        for (var i = 0; i < trackLimit; i++) {
+          final raw = rawTracks[i];
+          if (raw is! Map) continue;
+          try {
+            // Only what export writes: no download address (a pasted one
+            // would be fetched as the song), no artwork path of another
+            // device.
+            final map = Map<String, dynamic>.from(raw)
+              ..remove('audioUrl')
+              ..remove('loudness');
+            final cover = map['coverUrl'];
+            if (cover is! String ||
+                (!cover.startsWith('https://') &&
+                    !cover.startsWith('http://'))) {
+              map.remove('coverUrl');
+            }
+            final track = Track.fromMap(map);
+            if (!_canTransfer(track)) continue;
+            byIndex[i] = byId.putIfAbsent(track.id, () {
+              tracks.add(track);
+              return track;
+            });
+          } catch (_) {
+            // One unreadable song does not cost the rest.
           }
-          final track = Track.fromMap(map);
-          if (!_canTransfer(track)) continue;
-          byIndex[i] = byId.putIfAbsent(track.id, () {
-            tracks.add(track);
-            return track;
-          });
-        } catch (_) {
-          // One unreadable song does not cost the rest.
         }
       }
       final playlists = <({String name, bool favorites, List<Track> tracks})>[];
-      for (final raw in json['p'] as List? ?? const []) {
-        if (raw is! Map) continue;
-        final name = raw['n'];
-        final members = [
-          for (final i in raw['i'] as List? ?? const [])
-            if (i is int && byIndex[i] != null) byIndex[i]!,
-        ];
-        playlists.add((
-          name: name is String ? name : '',
-          favorites: raw['f'] == true,
-          tracks: members,
-        ));
+      final rawPlaylists = json['p'];
+      if (rawPlaylists is List) {
+        var totalMembers = 0;
+        var scannedRefs = 0;
+        for (final raw in rawPlaylists) {
+          if (playlists.length >= _maxPlaylists) break;
+          if (raw is! Map) continue;
+          final name = raw['n'];
+          final rawIndices = raw['i'];
+          final members = <Track>[];
+          final playlistSeen = <String>{};
+          if (rawIndices is List) {
+            for (final i in rawIndices) {
+              if (++scannedRefs > _maxPlaylistMembers * 2 ||
+                  totalMembers >= _maxPlaylistMembers) {
+                break;
+              }
+              if (i is! int) continue;
+              final track = byIndex[i];
+              if (track == null) continue;
+              if (playlistSeen.add(track.id)) {
+                members.add(track);
+                totalMembers++;
+              }
+            }
+          }
+          playlists.add((
+            name: name is String ? name : '',
+            favorites: raw['f'] == true,
+            tracks: members,
+          ));
+          if (scannedRefs > _maxPlaylistMembers * 2 ||
+              totalMembers >= _maxPlaylistMembers) {
+            break;
+          }
+        }
       }
       if (tracks.isEmpty) return null;
       return LibrarySnapshot(tracks: tracks, playlists: playlists);
@@ -198,31 +260,15 @@ class LibraryTransfer {
     final here = {
       for (final t in await DatabaseService.getDownloadedTracks()) t.id,
     };
-
-    var merged = 0;
-    // Grows as playlists are made, so two of the same name become one.
-    final existing = await DatabaseService.getPlaylists();
-    for (final p in snapshot.playlists) {
-      if (p.tracks.isEmpty) continue;
-      final String id;
-      if (p.favorites) {
-        id = Playlist.favoritesId;
-      } else {
-        final name = p.name.trim();
-        final same = existing.where(
-            (e) => e.id != Playlist.favoritesId && e.name.trim() == name);
-        if (same.isNotEmpty) {
-          id = same.first.id;
-        } else {
-          final created = await DatabaseService.createPlaylist(name);
-          existing.add(created);
-          id = created.id;
-        }
-      }
-      await DatabaseService.addTracksToPlaylist(id, p.tracks);
-      merged++;
-    }
-
+    final normalized = [
+      for (final p in snapshot.playlists)
+        (
+          name: p.name.trim().isEmpty ? '新建歌单' : p.name.trim(),
+          favorites: p.favorites,
+          tracks: p.tracks,
+        ),
+    ];
+    final merged = await DatabaseService.importPlaylists(normalized);
     final queued = await ImportDownloadQueue.enqueueDownloads(snapshot.tracks);
     return (
       queued: queued,

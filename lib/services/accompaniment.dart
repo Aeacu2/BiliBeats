@@ -22,9 +22,10 @@ class Accompaniment {
   );
 
   /// A bracketed backing-track mark at the end of a name: 「大鱼 (伴奏版)」,
-  /// 「Lemon (Off Vocal)」.
+  /// 「Lemon (Off Vocal)」, 「大鱼 (消音)」, 「大鱼（去人声）」.
   static final RegExp _trailingMark = RegExp(
-    r'\s*[（(\[【][^（()）\[\]【】]*(?:伴奏|off[ -]?vocal|karaoke|instrumental)'
+    r'\s*[（(\[【][^（()）\[\]【】]*'
+    '(?:${_mark.pattern})'
     r'[^（()）\[\]【】]*[)）\]】]\s*$',
     caseSensitive: false,
   );

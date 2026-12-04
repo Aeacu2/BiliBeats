@@ -8,6 +8,7 @@ import '../models/track.dart';
 import '../models/video_hints.dart';
 import 'accompaniment.dart';
 import 'audio_player_handler.dart';
+import 'bili_account.dart';
 import 'bilibili_sdk.dart';
 import 'database_service.dart';
 import 'lyrics_engine.dart';
@@ -91,28 +92,37 @@ class TrackNaming {
   /// about again until the next launch. (A lookup that failed for lack of a
   /// connection is — see [_name].)
   static final Set<String> _attempted = {};
-  static Future<void> _queue = Future.value();
+  static Future<void>? _queue;
+  static bool _listeningRemoved = false;
+
+  static void _onNowPlaying() {
+    final track = _handler?.nowPlaying.value;
+    if (track != null) autoName(track);
+  }
 
   static Future<void> init(BiliBeatsAudioHandler handler) async {
+    _handler?.nowPlaying.removeListener(_onNowPlaying);
     _handler = handler;
+    handler.nowPlaying.addListener(_onNowPlaying);
     readWith ??= SongReaderService.read;
-    enabled = await Prefs.get('autoName') != false;
-    unawaited(markAccompaniments());
     // Older downloads are named the first time they play, one at a time —
     // never as a sweep of the whole library.
     // Deleted and downloaded again is a new download: name it afresh.
-    DatabaseService.downloadRemovedStream.listen((ids) async {
-      _attempted.removeAll(ids);
-      final map = await _gaveUp();
-      if (ids.any(map.containsKey)) {
-        ids.forEach(map.remove);
-        await Prefs.set(_gaveUpPref, map);
-      }
-    });
-    handler.nowPlaying.addListener(() {
-      final track = handler.nowPlaying.value;
-      if (track != null) autoName(track);
-    });
+    if (!_listeningRemoved) {
+      _listeningRemoved = true;
+      DatabaseService.downloadRemovedStream.listen((ids) async {
+        _attempted.removeAll(ids);
+        final map = await _gaveUp();
+        if (ids.any(map.containsKey)) {
+          ids.forEach(map.remove);
+          await Prefs.set(_gaveUpPref, map);
+        }
+      });
+    }
+    enabled = await Prefs.get('autoName') != false;
+    unawaited(markAccompaniments());
+    final current = handler.nowPlaying.value;
+    if (current != null && identical(_handler, handler)) autoName(current);
   }
 
   /// Answers looked up while their songs were still downloading, by id.
@@ -177,21 +187,13 @@ class TrackNaming {
     final hints = known ?? await hintsFor(track.bvid, cid: track.cid);
     if (!hints.complete) return null;
     final uploader = _uploaderOf(track, hints);
-    final found = await _ask(track, hints, uploader);
-    final q = _question(track);
-    final settled = LyricsEngine.identitySettled(
-      q.title,
-      uploader: uploader,
-      durationSeconds: track.duration,
-      context: q.context,
-      hints: hints,
-    );
+    final result = await _ask(track, hints, uploader);
     return _Lookup(
       asked: track,
       hints: hints,
       uploader: uploader,
-      found: found,
-      settled: settled,
+      found: result.found,
+      settled: result.settled,
     );
   }
 
@@ -204,7 +206,7 @@ class TrackNaming {
   /// recognise it.
   static Future<SongIdentity?> identify(Track track) async {
     final hints = await BilibiliSdk.fetchVideoHints(track.bvid, cid: track.cid);
-    return _ask(track, hints, _uploaderOf(track, hints));
+    return (await _ask(track, hints, _uploaderOf(track, hints))).found;
   }
 
   /// The UP主. Once a song is named, [Track.uploader] is its artist; the
@@ -214,7 +216,7 @@ class TrackNaming {
       track.rawUploader ??
       (track.isNamed && hints.owner.isNotEmpty ? hints.owner : track.uploader);
 
-  static Future<SongIdentity?> _ask(
+  static Future<({SongIdentity? found, bool settled})> _ask(
       Track track, VideoHints hints, String uploader) async {
     final q = _question(track);
     final found = await identifyWith(
@@ -224,6 +226,13 @@ class TrackNaming {
       context: q.context,
       hints: hints,
     );
+    bool engineSettled() => LyricsEngine.identitySettled(
+          q.title,
+          uploader: uploader,
+          durationSeconds: track.duration,
+          context: q.context,
+          hints: hints,
+        );
     final read = readWith;
     // One part of a longer video is the catalogue's to name alone: the
     // model was taught whole videos. And what can never be one song (a
@@ -231,18 +240,11 @@ class TrackNaming {
     if (read == null ||
         q.context.isNotEmpty ||
         LyricsEngine.neverOneSong(q.title, track.duration)) {
-      return found;
+      return (found: found, settled: engineSettled());
     }
     // The catalogue could not be asked (offline): nothing to settle yet.
-    if (found == null &&
-        !LyricsEngine.identitySettled(
-          q.title,
-          uploader: uploader,
-          durationSeconds: track.duration,
-          context: q.context,
-          hints: hints,
-        )) {
-      return null;
+    if (found == null && !engineSettled()) {
+      return (found: null, settled: false);
     }
     final reading = await read(
       title: q.title,
@@ -254,36 +256,58 @@ class TrackNaming {
     );
     final decided = SongJudge.decide(
         catalogue: found, reading: reading, uploader: uploader);
-    if (decided != null) return decided;
-    return _heardIn(track, uploader, [
+    if (decided != null) {
+      return (found: decided, settled: engineSettled());
+    }
+    final heard = await _heardIn(track, uploader, [
       if (found != null) (title: found.title, artist: found.artist),
       if (reading?.song case final song?)
         if (song.trim().isNotEmpty)
           (title: song.trim(), artist: reading!.performers.join(' ')),
     ]);
+    return (
+      found: heard.found,
+      settled: !heard.incomplete && engineSettled(),
+    );
   }
 
   /// Where the two readings could not settle a video, the one whose song
   /// is what the video's subtitles hear. That says which song it is, not
   /// who sings it (a cover has the same words): the singer stays the
   /// uploader, as when the readings agree on the song alone.
-  static Future<SongIdentity?> _heardIn(Track track, String uploader,
-      List<({String title, String artist})> candidates) async {
-    if (candidates.isEmpty || uploader.trim().isEmpty) return null;
+  static Future<({SongIdentity? found, bool incomplete})> _heardIn(Track track,
+      String uploader, List<({String title, String artist})> candidates) async {
+    if (candidates.isEmpty || uploader.trim().isEmpty) {
+      return (found: null, incomplete: false);
+    }
+    final loggedIn = await BiliAccountStore.cookies() != null;
     final subtitles = await subtitlesFor(track.bvid, cid: track.cid);
-    if (subtitles == null || subtitles.isEmpty) return null;
+    if (subtitles == null) {
+      return (found: null, incomplete: loggedIn);
+    }
+    if (subtitles.isEmpty) {
+      return (found: null, incomplete: false);
+    }
+    var incomplete = false;
     final tried = <String>{};
     for (final c in candidates) {
       if (!tried.add(SongReader.fold(c.title))) continue;
       final recordings = await lyricsFor(c.title, artist: c.artist, max: 3);
-      for (final lyrics in recordings ?? const <List<LyricLine>>[]) {
+      if (recordings == null) {
+        incomplete = true;
+        continue;
+      }
+      for (final lyrics in recordings) {
         if (SubtitleMatcher.compare(subtitles, lyrics).confirms) {
-          return SongIdentity(
-              title: c.title, artist: uploader.trim(), exact: false);
+          return (
+            found: SongIdentity(
+                title: c.title, artist: uploader.trim(), exact: false),
+            incomplete: false,
+          );
         }
       }
     }
-    return null;
+    return (found: null, incomplete: incomplete);
   }
 
   /// One part of a multi-part video (an album, a concert) is asked about by
@@ -311,9 +335,20 @@ class TrackNaming {
     if (!enabled || _settled(track) || !_attempted.add(track.id)) {
       return;
     }
-    _queue = _queue.then((_) => _name(track)).catchError((Object error) {
-      debugPrint('Auto-naming ${track.id} failed: $error');
-    });
+    final previous = _queue;
+    final completer = Completer<void>();
+    _queue = completer.future;
+    unawaited(() async {
+      try {
+        if (previous != null) await previous;
+        await _name(track);
+      } catch (error) {
+        debugPrint('Auto-naming ${track.id} failed: $error');
+      } finally {
+        if (identical(_queue, completer.future)) _queue = null;
+        completer.complete();
+      }
+    }());
   }
 
   static const String _gaveUpPref = 'unnamedBy';
@@ -348,8 +383,15 @@ class TrackNaming {
           Accompaniment.isCredit(track.uploader)) {
         continue;
       }
-      await _save(track.copyWith(
-        title: Accompaniment.songOf(track.title),
+      final current = await _stored(track.id);
+      if (current == null ||
+          !current.isNamed ||
+          (current.matcher ?? 0) == 0 ||
+          Accompaniment.isCredit(current.uploader)) {
+        continue;
+      }
+      await _save(current.copyWith(
+        title: Accompaniment.songOf(current.title),
         uploader: Accompaniment.artist,
       ));
     }
@@ -459,15 +501,16 @@ class TrackNaming {
     // asked about again until the matcher improves.
     final same =
         found != null && title == stored.title && artist == stored.uploader;
-    final noBetter =
-        found == null || same || (legacy && found.artist.trim() == uploader);
+    final noBetter = found == null ||
+        same ||
+        (legacy && found.artist.trim() == uploader.trim());
     if (noBetter) {
       if (found == null && !wasNamed) await _giveUpOn(stored.id);
       if (wasNamed) {
         await _save(stored.copyWith(
           partName: stored.partTitle,
           rawUploader: uploader,
-          matcher: legacy ? 0 : matcher,
+          matcher: legacy && found != null ? 0 : matcher,
         ));
       }
       return;

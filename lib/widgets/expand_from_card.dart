@@ -36,6 +36,7 @@ class ExpandFromCard extends StatefulWidget {
 }
 
 class _ExpandFromCardState extends State<ExpandFromCard> {
+  final GlobalKey _childKey = GlobalKey();
   late CurvedAnimation _curve = _build();
 
   CurvedAnimation _build() => CurvedAnimation(
@@ -66,7 +67,7 @@ class _ExpandFromCardState extends State<ExpandFromCard> {
 
     return AnimatedBuilder(
       animation: _curve,
-      child: widget.child,
+      child: KeyedSubtree(key: _childKey, child: widget.child),
       builder: (context, child) {
         final t = _curve.value;
         // Settled: hand the page through untouched, with no clip, no opacity

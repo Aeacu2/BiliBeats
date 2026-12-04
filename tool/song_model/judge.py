@@ -26,12 +26,18 @@ def judge(o, x, sure=SURE, up=''):
 
 
 def load(rules_file, reads_file):
-    rows = json.load(open(find('eval.json'))); rules = json.load(open(find(rules_file))); reads = json.load(open(find(reads_file)))
+    with open(find('eval.json'), encoding='utf-8') as f:
+        rows = json.load(f)
+    with open(find(rules_file), encoding='utf-8') as f:
+        rules = json.load(f)
+    with open(find(reads_file), encoding='utf-8') as f:
+        reads = json.load(f)
     bvids = [row['bvid'] for row in rows]
     for filename, predictions in ((rules_file, rules), (reads_file, reads)):
         if [row.get('bvid') for row in predictions] != bvids:
             raise SystemExit(f'{filename} does not match the BVID order in eval.json')
-    fixes = json.load(open(find('label_fixes.json')))
+    with open(find('label_fixes.json'), encoding='utf-8') as f:
+        fixes = json.load(f)
     for r in rows:
         f = fixes.get(r['bvid'])
         if f:
@@ -41,6 +47,8 @@ def load(rules_file, reads_file):
 
 
 if __name__ == '__main__':
+    if len(sys.argv) < 3:
+        sys.exit('usage: python3 judge.py <rules.json> <reads.json>')
     data = load(sys.argv[1], sys.argv[2])
     show = lambda t: ' '.join(f'{k}={t[k]}' for k in ('right', 'wrong', 'missed', 'false_song', 'wrong_song', 'wrong_perf')) + f" precision={t['precision']}"
     for s in ('hold', 'dev', 'zs'):

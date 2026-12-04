@@ -173,8 +173,8 @@ class DatabaseService {
   }
 
   static Future<void> _load() async {
+    final docs = await StoreFiles.documents();
     try {
-      final docs = await StoreFiles.documents();
       final everSetAside = await StoreFiles.tidy();
 
       // Each file is parsed into a local list first, then swapped into the
@@ -196,23 +196,35 @@ class DatabaseService {
       final history = await historyRead;
       if (history != null) _replace(_recentlyPlayed, history);
       final playlistsChanged = await _loadPlaylists(listed, docs);
-      if (!_playlists.any((p) => p.id == Playlist.favoritesId)) {
-        _playlists.insert(0, _emptyFavorites());
-      }
-      // Playlists first: a song the download list has lost is then written
-      // into them in full before the list stops holding it.
-      if (playlistsChanged) await _persistPlaylists();
-      // Pruned, or found on disk but missing from the list (a download that
-      // completed while the list's file was truncated): saved, so the next
-      // launch does not depend on discovery.
-      if (downloadsChanged) unawaited(_persistDownloaded());
+      _ensureFavorites();
       final plays = await playsRead;
       if (plays != null) {
         _plays
           ..clear()
           ..addAll(plays);
       }
-      _rebaseCovers(docs);
+      final rebased = _rebaseCovers(docs);
+      // Playlists first: a song the download list has lost is then written
+      // into them in full before the list stops holding it. Use StoreFiles.write
+      // here so a full disk skips pruning downloaded entries instead of dropping
+      // them after a failed playlist save.
+      var playlistsSaved = true;
+      if (playlistsChanged || rebased.playlists) {
+        try {
+          await StoreFiles.write(_playlistsFile, _encodedPlaylists());
+          _libraryChanged();
+        } catch (e) {
+          playlistsSaved = false;
+          debugPrint('DatabaseService startup playlist persist failed: $e');
+        }
+      }
+      // Pruned, or found on disk but missing from the list (a download that
+      // completed while the list's file was truncated): saved, so the next
+      // launch does not depend on discovery.
+      if (playlistsSaved && (downloadsChanged || rebased.downloaded)) {
+        unawaited(_persistDownloaded());
+      }
+      if (rebased.history) unawaited(_persistRecentlyPlayed());
       // With a store set aside, what it referenced is unknown: keep it all.
       if (!StoreFiles.setAsideThisLaunch && !everSetAside) {
         unawaited(_sweepCovers(docs));
@@ -245,9 +257,33 @@ class DatabaseService {
         return true;
       }
     }
-    final stored = await StoreFiles.load(_playlistsFile, _parseStoredPlaylists,
-        offThread: true);
-    if (stored == null) return false;
+    var newerSchema = false;
+    final stored = await StoreFiles.load(
+      _playlistsFile,
+      _parseStoredPlaylists,
+      offThread: true,
+      onError: (e) {
+        if (e is FormatException &&
+            e.message.contains('written by a newer build')) {
+          newerSchema = true;
+        }
+      },
+    );
+    if (stored == null) {
+      if (!newerSchema) {
+        final legacy = await StoreFiles.load(
+            _legacyPlaylistsFile, _parsePlaylistList,
+            offThread: true);
+        if (legacy != null) {
+          for (final playlist in legacy) {
+            _alignWithDownloads(playlist.tracks, downloads, docs);
+          }
+          _replace(_playlists, legacy);
+          return true;
+        }
+      }
+      return false;
+    }
     Map<String, Track>? legacyCopies;
     var changed = false;
     final playlists = <Playlist>[];
@@ -447,26 +483,36 @@ class DatabaseService {
     return '$docs$_coverFolder${url.substring(at + _coverFolder.length)}';
   }
 
-  static void _rebaseCovers(String docs) {
-    void rebase(List<Track> tracks) {
+  static ({bool downloaded, bool playlists, bool history}) _rebaseCovers(
+      String docs) {
+    bool rebase(List<Track> tracks) {
+      var changed = false;
       for (var i = 0; i < tracks.length; i++) {
         final cover = rebaseCover(tracks[i].coverUrl, docs);
         if (cover != tracks[i].coverUrl) {
           tracks[i] = tracks[i].copyWith(coverUrl: cover);
+          changed = true;
+        }
+      }
+      return changed;
+    }
+
+    final downloaded = rebase(_downloadedTracks);
+    final history = rebase(_recentlyPlayed);
+    var playlists = false;
+    for (var i = 0; i < _playlists.length; i++) {
+      final playlist = _playlists[i];
+      if (rebase(playlist.tracks)) playlists = true;
+      final cover = playlist.coverUrl;
+      if (cover != null) {
+        final rebased = rebaseCover(cover, docs);
+        if (rebased != cover) {
+          _playlists[i] = playlist.withCover(rebased);
+          playlists = true;
         }
       }
     }
-
-    rebase(_downloadedTracks);
-    rebase(_recentlyPlayed);
-    for (var i = 0; i < _playlists.length; i++) {
-      final playlist = _playlists[i];
-      rebase(playlist.tracks);
-      final cover = playlist.coverUrl;
-      if (cover != null && rebaseCover(cover, docs) != cover) {
-        _playlists[i] = playlist.withCover(rebaseCover(cover, docs));
-      }
-    }
+    return (downloaded: downloaded, playlists: playlists, history: history);
   }
 
   /// Deletes picked covers nothing shows any more (a cover that was
@@ -526,6 +572,34 @@ class DatabaseService {
 
   static String _json(Track t) => _trackJson[t] ??= jsonEncode(t.toMap());
 
+  static EncodedJson _encodedPlaylists() {
+    final downloads = {for (final t in _downloadedTracks) t.id: t};
+    final playlists = [
+      for (final playlist in _playlists)
+        (metadata: playlist.toMap(), tracks: List<Track>.of(playlist.tracks)),
+    ];
+    return _encodePlaylistsSnapshot(downloads, playlists);
+  }
+
+  static EncodedJson _encodePlaylistsSnapshot(
+    Map<String, Track> downloads,
+    List<({Map<String, dynamic> metadata, List<Track> tracks})> playlists,
+  ) {
+    String entry(Track t) {
+      final download = downloads[t.id];
+      final same = download != null &&
+          (identical(download, t) || _json(download) == _json(t));
+      return same ? jsonEncode(t.id) : _json(t);
+    }
+
+    final list = [
+      for (final playlist in playlists)
+        _withTracks(jsonEncode(playlist.metadata),
+            '[${[for (final t in playlist.tracks) entry(t)].join(',')}]'),
+    ];
+    return EncodedJson('[${list.join(',')}]');
+  }
+
   /// Saves the playlists and tells the library they changed. A song is
   /// written as its id where it is exactly the download list's copy — most
   /// of them, and a twentieth of the size — else in full, so nothing is
@@ -536,24 +610,14 @@ class DatabaseService {
       for (final playlist in _playlists)
         (metadata: playlist.toMap(), tracks: List<Track>.of(playlist.tracks)),
     ];
-    String entry(Track t) {
-      final download = downloads[t.id];
-      final same = download != null &&
-          (identical(download, t) || _json(download) == _json(t));
-      return same ? jsonEncode(t.id) : _json(t);
-    }
 
     // Shown at once, not once the file is written: a heart tapped waits
     // for no disk (and, with writes queued, for no other file either).
     _libraryChanged();
-    await StoreFiles.saveSnapshot(_playlistsFile, () {
-      final list = [
-        for (final playlist in playlists)
-          _withTracks(jsonEncode(playlist.metadata),
-              '[${[for (final t in playlist.tracks) entry(t)].join(',')}]'),
-      ];
-      return EncodedJson('[${list.join(',')}]');
-    });
+    await StoreFiles.saveSnapshot(
+      _playlistsFile,
+      () => _encodePlaylistsSnapshot(downloads, playlists),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -570,11 +634,27 @@ class DatabaseService {
 
   /// The copy of [track] the library already holds: the download, else one
   /// kept in a playlist or in history.
-  static Track? _knownCopy(Track track) {
+  static Track? _knownCopy(Track track) => _knownCopyById(track.id);
+
+  static Track? _knownCopyById(String id) {
     for (final t in _everyCopy()) {
-      if (t.id == track.id) return t;
+      if (t.id == id) return t;
     }
     return null;
+  }
+
+  static Map<String, Track> _knownCopies() {
+    final map = <String, Track>{};
+    for (final t in _everyCopy()) {
+      map.putIfAbsent(t.id, () => t);
+    }
+    return map;
+  }
+
+  /// The library's copy of [id] (download, playlist, or history), if any.
+  static Future<Track?> knownTrackCopy(String id) async {
+    await _ensureLoaded();
+    return _knownCopyById(id);
   }
 
   /// Replaces each copy of song [id] with what [change] makes of it (null:
@@ -582,12 +662,15 @@ class DatabaseService {
   static ({bool downloaded, bool playlists, bool history}) _changeCopies(
       String id, Track? Function(Track) change) {
     bool patch(List<Track> list) {
-      final index = list.indexWhere((t) => t.id == id);
-      if (index == -1) return false;
-      final changed = change(list[index]);
-      if (changed == null) return false;
-      list[index] = changed;
-      return true;
+      var modified = false;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id != id) continue;
+        final changed = change(list[i]);
+        if (changed == null) continue;
+        list[i] = changed;
+        modified = true;
+      }
+      return modified;
     }
 
     var playlists = false;
@@ -667,21 +750,35 @@ class DatabaseService {
   /// Playback calls this on every start with a possibly stale copy, and
   /// overwriting here reverted any title/artist/cover the user had edited —
   /// [updateTrackMetadata] is the only thing allowed to change that.
-  static Future<void> saveDownloadedTrack(Track track) async {
+  static Future<void> saveDownloadedTrack(Track track) =>
+      saveDownloadedTracks([track]);
+
+  /// Registers [tracks] as available offline in a single write, returning the
+  /// resolved copies that were added.
+  static Future<List<Track>> saveDownloadedTracks(List<Track> tracks) async {
     await _ensureLoaded();
-    if (_downloadedTracks.any((t) => t.id == track.id)) return;
-    // Downloaded again after 删除下载: playlists and history kept the song as
-    // the listener (or the matcher) named it, and that is the copy to bring
-    // back, not the raw video the search result describes.
-    final kept = _knownCopy(track);
-    _downloadedTracks.insert(
-      0,
-      kept == null || !kept.isNamed
+    if (tracks.isEmpty) return const [];
+    final known = _knownCopies();
+    final existing = {for (final t in _downloadedTracks) t.id};
+    final saved = <Track>[];
+    for (final track in tracks) {
+      if (!existing.add(track.id)) continue;
+      // Downloaded again after 删除下载: playlists and history kept the song as
+      // the listener (or the matcher) named it, and that is the copy to bring
+      // back, not the raw video the search result describes.
+      final kept = known[track.id];
+      final resolved = kept == null || !kept.isNamed
           ? track
-          : kept.copyWith(loudness: track.loudness ?? kept.loudness),
-    );
-    await _persistDownloaded();
-    _libraryChanged();
+          : kept.copyWith(loudness: track.loudness ?? kept.loudness);
+      _downloadedTracks.insert(0, resolved);
+      known.putIfAbsent(track.id, () => resolved);
+      saved.add(resolved);
+    }
+    if (saved.isNotEmpty) {
+      await _persistDownloaded();
+      _libraryChanged();
+    }
+    return saved;
   }
 
   /// Deletes the local audio for [track] but preserves the user's
@@ -718,10 +815,11 @@ class DatabaseService {
   /// list.
   static Future<void> addRecentlyPlayed(Track track) async {
     await _ensureLoaded();
+    final resolved = track.isNamed ? track : (_knownCopy(track) ?? track);
     final alreadyFirst =
-        _recentlyPlayed.isNotEmpty && _recentlyPlayed.first.id == track.id;
-    _recentlyPlayed.removeWhere((t) => t.id == track.id);
-    _recentlyPlayed.insert(0, track);
+        _recentlyPlayed.isNotEmpty && _recentlyPlayed.first.id == resolved.id;
+    _recentlyPlayed.removeWhere((t) => t.id == resolved.id);
+    _recentlyPlayed.insert(0, resolved);
     if (_recentlyPlayed.length > _historyLimit) _recentlyPlayed.removeLast();
     await _persistRecentlyPlayed();
     if (!alreadyFirst) _historyChanged();
@@ -750,14 +848,31 @@ class DatabaseService {
   // Playlists
   // ---------------------------------------------------------------------------
 
+  static Playlist _ensureFavorites() {
+    var fav = _playlist(Playlist.favoritesId);
+    if (fav == null) {
+      fav = _emptyFavorites();
+      _playlists.insert(0, fav);
+    }
+    return fav;
+  }
+
+  static Playlist _snapshot(Playlist p) => Playlist(
+        id: p.id,
+        name: p.name,
+        coverUrl: p.coverUrl,
+        tracks: p.tracks,
+      );
+
   static Future<List<Playlist>> getPlaylists() async {
     await _ensureLoaded();
-    return List<Playlist>.from(_playlists);
+    _ensureFavorites();
+    return [for (final p in _playlists) _snapshot(p)];
   }
 
   static Future<Playlist> getFavoritesPlaylist() async {
     await _ensureLoaded();
-    return _playlist(Playlist.favoritesId) ?? _emptyFavorites();
+    return _snapshot(_ensureFavorites());
   }
 
   static Playlist? _playlist(String id) {
@@ -786,17 +901,21 @@ class DatabaseService {
     if (playlist != null && change(playlist.tracks)) await _persistPlaylists();
   }
 
-  static Future<Playlist> createPlaylist(String name) async {
-    await _ensureLoaded();
+  static Playlist _newPlaylistObject(String name) {
     // Use ms + seq + random to avoid collision within same ms across restarts
     // (_playlistSeq resets to 0 on restart). Random 20 bits + seq gives <1e-9
     // collision even at 1000 playlists/sec.
     final rnd = DateTime.now().microsecondsSinceEpoch % (1 << 20);
-    final newPlaylist = Playlist(
+    return Playlist(
       id: 'pl_${DateTime.now().millisecondsSinceEpoch}_${_playlistSeq++}_$rnd',
       name: name.trim().isEmpty ? '新建歌单' : name.trim(),
       tracks: [],
     );
+  }
+
+  static Future<Playlist> createPlaylist(String name) async {
+    await _ensureLoaded();
+    final newPlaylist = _newPlaylistObject(name);
     _playlists.add(newPlaylist);
     await _persistPlaylists();
     return newPlaylist;
@@ -859,14 +978,66 @@ class DatabaseService {
   static Future<void> addTracksToPlaylist(
           String playlistId, List<Track> tracks) =>
       _editTracks(playlistId, (list) {
+        if (tracks.isEmpty) return false;
+        final known = _knownCopies();
         final have = {for (final t in list) t.id};
         final toAdd = [
           for (final t in tracks)
-            if (have.add(t.id)) _knownCopy(t) ?? t,
+            if (have.add(t.id)) known[t.id] ?? t,
         ];
         list.insertAll(0, toAdd);
         return toAdd.isNotEmpty;
       });
+
+  /// Merges [incoming] playlists into the library and persists once.
+  static Future<int> importPlaylists(
+      List<({String name, bool favorites, List<Track> tracks})>
+          incoming) async {
+    await _ensureLoaded();
+    final known = _knownCopies();
+    var merged = 0;
+    var changed = false;
+    for (final p in incoming) {
+      if (p.tracks.isEmpty) continue;
+      final Playlist target;
+      if (p.favorites) {
+        target = _ensureFavorites();
+      } else {
+        final normalized = p.name.trim().isEmpty ? '新建歌单' : p.name.trim();
+        Playlist? found;
+        for (final existing in _playlists) {
+          if (existing.id != Playlist.favoritesId &&
+              existing.name.trim() == normalized) {
+            found = existing;
+            break;
+          }
+        }
+        if (found != null) {
+          target = found;
+        } else {
+          final created = _newPlaylistObject(normalized);
+          _playlists.add(created);
+          changed = true;
+          target = created;
+        }
+      }
+      final have = {for (final t in target.tracks) t.id};
+      final toAdd = [
+        for (final t in p.tracks)
+          if (have.add(t.id)) known[t.id] ?? t,
+      ];
+      if (toAdd.isNotEmpty) {
+        target.tracks.insertAll(0, toAdd);
+        for (final t in toAdd) {
+          known.putIfAbsent(t.id, () => t);
+        }
+        changed = true;
+      }
+      merged++;
+    }
+    if (changed) await _persistPlaylists();
+    return merged;
+  }
 
   /// Puts [track] back into a playlist at [index] (an undone removal).
   static Future<void> insertTrackInPlaylist(
@@ -891,12 +1062,13 @@ class DatabaseService {
       });
 
   static Future<bool> isFavorite(String trackId) async {
-    final favorites = await getFavoritesPlaylist();
-    return favorites.tracks.any((t) => t.id == trackId);
+    await _ensureLoaded();
+    return _ensureFavorites().tracks.any((t) => t.id == trackId);
   }
 
   static Future<bool> toggleFavorite(Track track) async {
-    final favorites = await getFavoritesPlaylist();
+    await _ensureLoaded();
+    final favorites = _ensureFavorites();
     final tracks = favorites.tracks;
     if (tracks.any((t) => t.id == track.id)) {
       tracks.removeWhere((t) => t.id == track.id);

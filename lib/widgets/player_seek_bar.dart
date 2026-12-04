@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -44,6 +46,8 @@ class PlayerSeekBar extends StatefulWidget {
 
 class _PlayerSeekBarState extends State<PlayerSeekBar> {
   double? _drag;
+  Duration? _pendingSeek;
+  Timer? _pendingTimer;
 
   static const TextStyle _time = TextStyle(
     color: AppColors.textMuted,
@@ -51,6 +55,48 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
     fontWeight: FontWeight.w500,
     fontFeatures: [FontFeature.tabularFigures()],
   );
+
+  @override
+  void initState() {
+    super.initState();
+    widget.position.addListener(_onPositionChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant PlayerSeekBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.position != widget.position) {
+      oldWidget.position.removeListener(_onPositionChanged);
+      widget.position.addListener(_onPositionChanged);
+    }
+    if (oldWidget.position != widget.position ||
+        oldWidget.duration != widget.duration ||
+        oldWidget.fallback != widget.fallback ||
+        oldWidget.start != widget.start ||
+        oldWidget.end != widget.end) {
+      _pendingTimer?.cancel();
+      _pendingTimer = null;
+      _drag = null;
+      _pendingSeek = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.position.removeListener(_onPositionChanged);
+    _pendingTimer?.cancel();
+    super.dispose();
+  }
+
+  void _onPositionChanged() {
+    final target = _pendingSeek;
+    if (target == null) return;
+    if ((widget.position.value - target).abs() <= const Duration(seconds: 1)) {
+      _pendingTimer?.cancel();
+      _pendingTimer = null;
+      setState(() => _pendingSeek = null);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -64,10 +110,13 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
           end: widget.end,
         );
         final total = (span.end - span.start).inMilliseconds / 1000.0;
-        final max = total > 0 ? total : 1.0;
-        final at = (_drag ??
-                (widget.position.value - span.start).inMilliseconds / 1000.0)
-            .clamp(0.0, max);
+        final enabled = total > 0;
+        final max = enabled ? total : 1.0;
+        final shownPosition = _pendingSeek ?? widget.position.value;
+        final at = enabled
+            ? (_drag ?? (shownPosition - span.start).inMilliseconds / 1000.0)
+                .clamp(0.0, max)
+            : 0.0;
         Duration seconds(double s) =>
             Duration(milliseconds: (s * 1000).round());
 
@@ -95,13 +144,33 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
                   value: at,
                   max: max,
                   semanticFormatterCallback: (v) => formatDuration(seconds(v)),
-                  onChangeStart: (v) => setState(() => _drag = v),
-                  onChanged: (v) => setState(() => _drag = v),
-                  onChangeEnd: (v) {
-                    Haptics.light();
-                    widget.onSeek(span.start + seconds(v));
-                    setState(() => _drag = null);
-                  },
+                  onChangeStart: enabled
+                      ? (v) {
+                          _pendingTimer?.cancel();
+                          _pendingTimer = null;
+                          setState(() {
+                            _pendingSeek = null;
+                            _drag = v;
+                          });
+                        }
+                      : null,
+                  onChanged: enabled ? (v) => setState(() => _drag = v) : null,
+                  onChangeEnd: enabled
+                      ? (v) {
+                          Haptics.light();
+                          final target = span.start + seconds(v);
+                          _pendingTimer?.cancel();
+                          _pendingTimer =
+                              Timer(const Duration(milliseconds: 1200), () {
+                            if (mounted) setState(() => _pendingSeek = null);
+                          });
+                          setState(() {
+                            _drag = null;
+                            _pendingSeek = target;
+                          });
+                          widget.onSeek(target);
+                        }
+                      : null,
                 ),
               ),
             ),
@@ -109,7 +178,10 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(formatDuration(seconds(at)), style: _time),
-                Text('-${formatDuration(seconds(max - at))}', style: _time),
+                Text(
+                  '-${formatDuration(enabled ? seconds(max - at) : Duration.zero)}',
+                  style: _time,
+                ),
               ],
             ),
           ],
@@ -124,8 +196,11 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
 /// known yet and the trim would run past it).
 ({Duration start, Duration end}) trimmedSpan(Duration length,
     {Duration start = Duration.zero, Duration? end}) {
+  if (length <= Duration.zero) {
+    return (start: Duration.zero, end: Duration.zero);
+  }
   var to = end ?? length;
-  if (length > Duration.zero && to > length) to = length;
+  if (to > length) to = length;
   if (start < Duration.zero || to - start <= Duration.zero) {
     return (start: Duration.zero, end: length);
   }

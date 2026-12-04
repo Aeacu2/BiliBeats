@@ -44,7 +44,9 @@ class ArtistPage extends StatelessWidget {
     } finally {
       _savingPlaylist = false;
     }
-    showAppSnackBar(messenger, message: '已存为歌单「${playlist.name}」');
+    if (messenger.mounted) {
+      showAppSnackBar(messenger, message: '已存为歌单「${playlist.name}」');
+    }
     if (context.mounted) unawaited(PlaylistPage.open(context, playlist.id));
   }
 

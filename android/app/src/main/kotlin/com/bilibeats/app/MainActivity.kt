@@ -3,6 +3,7 @@ package com.bilibeats.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -21,11 +22,16 @@ import androidx.core.content.IntentCompat
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 class MainActivity : AudioServiceActivity() {
     private val pickRequest = 2001
     private var localChannel: MethodChannel? = null
+    private var permissionsChannel: MethodChannel? = null
+    private var filesChannel: MethodChannel? = null
+    private var accountChannel: MethodChannel? = null
     private var pendingPick: MethodChannel.Result? = null
 
     /// Audio files handed to the app (opened with or shared to BiliBeats)
@@ -47,6 +53,7 @@ class MainActivity : AudioServiceActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         if (takeAudio(intent)) localChannel?.invokeMethod("opened", null)
     }
 
@@ -75,9 +82,28 @@ class MainActivity : AudioServiceActivity() {
             result.success(emptyList<Map<String, Any?>>())
             return
         }
-        copying.execute {
-            val copies = uris.map { LocalAudio.copy(applicationContext, it) }
-            main.post { result.success(copies) }
+        try {
+            copying.execute {
+                val copies = uris.map { uri ->
+                    try {
+                        LocalAudio.copy(applicationContext, uri)
+                    } catch (t: Throwable) {
+                        mapOf(
+                            "error" to t.javaClass.simpleName.ifEmpty { "error" },
+                            "name" to null,
+                        )
+                    }
+                }
+                main.post {
+                    if (!isDestroyed && flutterEngine != null) {
+                        result.success(copies)
+                    }
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            if (!isDestroyed && flutterEngine != null) {
+                result.success(emptyList<Map<String, Any?>>())
+            }
         }
     }
 
@@ -93,7 +119,7 @@ class MainActivity : AudioServiceActivity() {
         if (resultCode == RESULT_OK && data != null) {
             val clip = data.clipData
             if (clip != null) {
-                for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let(uris::add)
+                for (i in 0 until clip.itemCount) clip.getItemAt(i)?.uri?.let(uris::add)
             } else {
                 data.data?.let { uris.add(it) }
             }
@@ -143,69 +169,128 @@ class MainActivity : AudioServiceActivity() {
             // does not come again to ask for the file that opened us.
             if (opened.isNotEmpty()) invokeMethod("opened", null)
         }
-        MethodChannel(
+        permissionsChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "bilibeats/permissions",
-        ).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "requestNotifications" -> {
-                    requestNotificationPermission()
-                    result.success(null)
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "requestNotifications" -> {
+                        requestNotificationPermission()
+                        result.success(null)
+                    }
+                    "isIgnoringBatteryOptimizations" -> {
+                        result.success(isIgnoringBatteryOptimizations())
+                    }
+                    "releaseMediaService" -> {
+                        releaseMediaService(leaveForeground = true)
+                        result.success(null)
+                    }
+                    "releaseMediaWakeLock" -> {
+                        releaseMediaService(leaveForeground = false)
+                        result.success(null)
+                    }
+                    "requestIgnoreBatteryOptimizations" -> {
+                        result.success(requestIgnoreBatteryOptimizations())
+                    }
+                    else -> result.notImplemented()
                 }
-                "isIgnoringBatteryOptimizations" -> {
-                    result.success(isIgnoringBatteryOptimizations())
-                }
-                "releaseMediaService" -> {
-                    releaseMediaService(leaveForeground = true)
-                    result.success(null)
-                }
-                "releaseMediaWakeLock" -> {
-                    releaseMediaService(leaveForeground = false)
-                    result.success(null)
-                }
-                "requestIgnoreBatteryOptimizations" -> {
-                    result.success(requestIgnoreBatteryOptimizations())
-                }
-                else -> result.notImplemented()
             }
         }
-        MethodChannel(
+        filesChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "bilibeats/files",
-        ).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "openAudioFolder" -> result.success(openAudioFolder())
-                "notifyAudioFiles" -> {
-                    AudioFilesProvider.notifyChanged(this)
-                    result.success(null)
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "openAudioFolder" -> result.success(openAudioFolder())
+                    "notifyAudioFiles" -> {
+                        AudioFilesProvider.notifyChanged(this@MainActivity)
+                        result.success(null)
+                    }
+                    "openAudioFile" -> result.success(openAudioFile(call.argument<String>("id")))
+                    else -> result.notImplemented()
                 }
-                "openAudioFile" -> result.success(openAudioFile(call.argument<String>("id")))
-                else -> result.notImplemented()
             }
         }
         // The in-app Bilibili login (a WebView): its session cookie is
         // HttpOnly, out of reach of the page's script, so it is read here.
-        MethodChannel(
+        accountChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "bilibeats/account",
-        ).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "cookies" -> {
-                    val url = call.argument<String>("url") ?: "https://www.bilibili.com"
-                    result.success(CookieManager.getInstance().getCookie(url) ?: "")
-                }
-                "openInBilibili" -> {
-                    result.success(openInBilibili(call.argument<String>("url") ?: ""))
-                }
-                "clearCookies" -> {
-                    CookieManager.getInstance().removeAllCookies { _ ->
-                        CookieManager.getInstance().flush()
-                        result.success(null)
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "cookies" -> {
+                        val url = call.argument<String>("url") ?: "https://www.bilibili.com"
+                        val cookies = if (isAllowedBilibiliUrl(url)) {
+                            try {
+                                CookieManager.getInstance().getCookie(url) ?: ""
+                            } catch (_: Throwable) {
+                                ""
+                            }
+                        } else {
+                            ""
+                        }
+                        result.success(cookies)
                     }
+                    "openInBilibili" -> {
+                        result.success(openInBilibili(call.argument<String>("url") ?: ""))
+                    }
+                    "clearCookies" -> {
+                        try {
+                            CookieManager.getInstance().removeAllCookies { _ ->
+                                try {
+                                    CookieManager.getInstance().flush()
+                                } catch (_: Throwable) {
+                                }
+                                try {
+                                    result.success(null)
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        } catch (_: Throwable) {
+                            result.success(null)
+                        }
+                    }
+                    else -> result.notImplemented()
                 }
-                else -> result.notImplemented()
             }
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        localChannel?.setMethodCallHandler(null)
+        localChannel = null
+        permissionsChannel?.setMethodCallHandler(null)
+        permissionsChannel = null
+        filesChannel?.setMethodCallHandler(null)
+        filesChannel = null
+        accountChannel?.setMethodCallHandler(null)
+        accountChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onDestroy() {
+        pendingPick?.let { pick ->
+            pendingPick = null
+            if (flutterEngine != null) {
+                try {
+                    pick.success(null)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        copying.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun isAllowedBilibiliUrl(url: String): Boolean {
+        val uri = Uri.parse(url)
+        if (!"https".equals(uri.scheme, ignoreCase = true)) return false
+        if (uri.userInfo != null) return false
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+        return host == "bilibili.com" || host.endsWith(".bilibili.com")
     }
 
     /// Opens the songs' folder (AudioFilesProvider) in the system Files app:
@@ -247,12 +332,41 @@ class MainActivity : AudioServiceActivity() {
             // A song imported from the phone may be any kind of audio.
             .setDataAndType(uri, contentResolver.getType(uri) ?: "audio/mp4")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        if (packageManager.queryIntentActivities(view, 0).isEmpty()) return false
-        return try {
-            startActivity(
-                Intent.createChooser(view, null)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+        val matches = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.queryIntentActivities(
+                view,
+                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
             )
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY)
+        }
+        val external = matches.filter {
+            it.activityInfo != null && it.activityInfo.packageName != packageName
+        }
+        if (external.isEmpty()) return false
+        val chooser = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val excluded = matches
+                .mapNotNull { it.activityInfo }
+                .filter { it.packageName == packageName }
+                .map { ComponentName(it.packageName, it.name) }
+                .ifEmpty { listOf(ComponentName(this, MainActivity::class.java)) }
+                .toTypedArray()
+            Intent.createChooser(view, null)
+                .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, excluded)
+        } else {
+            val targeted = external.map { info ->
+                Intent(view).setClassName(info.activityInfo.packageName, info.activityInfo.name)
+            }
+            Intent.createChooser(targeted.first(), null).apply {
+                if (targeted.size > 1) {
+                    putExtra(Intent.EXTRA_INITIAL_INTENTS, targeted.drop(1).toTypedArray())
+                }
+            }
+        }
+        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return try {
+            startActivity(chooser)
             true
         } catch (_: ActivityNotFoundException) {
             false

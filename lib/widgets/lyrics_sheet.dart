@@ -77,29 +77,42 @@ class _LyricsSheetState extends State<LyricsSheet> {
       return;
     }
     setState(() => _searching = true);
-    final results = await LyricsEngine.searchCandidates(query);
-    // Only the newest search may land.
-    if (!mounted || token != _searchToken) return;
-    setState(() {
-      _results = results;
-      _searching = false;
-    });
+    var results = const <Lyrics>[];
+    try {
+      results = await LyricsEngine.searchCandidates(query);
+    } catch (error, stack) {
+      debugPrint('Lyrics search failed: $error\n$stack');
+    } finally {
+      // Only the newest search may land.
+      if (mounted && token == _searchToken) {
+        setState(() {
+          _results = results;
+          _searching = false;
+        });
+      }
+    }
   }
 
-  Future<void> _save(Future<void> Function() change) async {
-    final messenger = ScaffoldMessenger.of(context);
+  Future<void> _save(
+    ScaffoldMessengerState messenger,
+    Future<void> Function() change, {
+    String failureMessage = '歌词已应用，但未能保存',
+  }) async {
     try {
       await change();
     } catch (error, stack) {
       debugPrint('Lyrics save failed: $error\n$stack');
-      showAppSnackBar(messenger, message: '歌词已应用，但未能保存');
+      if (messenger.mounted) {
+        showAppSnackBar(messenger, message: failureMessage);
+      }
     }
   }
 
   void _choose(Lyrics lyrics) {
     Haptics.light();
+    final messenger = ScaffoldMessenger.of(context);
     Navigator.pop(context);
-    unawaited(_save(() => _lyrics.choose(widget.track, lyrics)));
+    unawaited(_save(messenger, () => _lyrics.choose(widget.track, lyrics)));
   }
 
   Future<void> _write() async {
@@ -113,22 +126,31 @@ class _LyricsSheetState extends State<LyricsSheet> {
     if (text == null || !mounted) return;
     final lines = LyricsEngine.parseAny(text);
     if (lines.isEmpty) return;
+    final messenger = ScaffoldMessenger.of(context);
     Navigator.pop(context);
-    unawaited(_save(() => _lyrics.choose(
-          widget.track,
-          Lyrics(
-            source: 'user',
-            title: widget.track.title,
-            artist: widget.track.uploader,
-            lines: lines,
-          ),
-        )));
+    unawaited(_save(
+      messenger,
+      () => _lyrics.choose(
+        widget.track,
+        Lyrics(
+          source: 'user',
+          title: widget.track.title,
+          artist: widget.track.uploader,
+          lines: lines,
+        ),
+      ),
+    ));
   }
 
   void _rematch() {
     Haptics.light();
+    final messenger = ScaffoldMessenger.of(context);
     Navigator.pop(context);
-    unawaited(_save(() => _lyrics.rematch(widget.track)));
+    unawaited(_save(
+      messenger,
+      () => _lyrics.rematch(widget.track),
+      failureMessage: '重新匹配未能保存',
+    ));
   }
 
   @override
@@ -328,19 +350,26 @@ class _FooterButton extends StatelessWidget {
     final color =
         onPressed == null ? AppColors.white24 : AppColors.textSecondary;
     return Expanded(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        onTap: onPressed,
-        child: SizedBox(
-          height: 48,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 19, color: color),
-              const SizedBox(width: 6),
-              Text(label,
-                  style: AppTypography.bodyMedium.copyWith(color: color)),
-            ],
+      child: Semantics(
+        button: true,
+        enabled: onPressed != null,
+        label: label,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          onTap: onPressed,
+          child: ExcludeSemantics(
+            child: SizedBox(
+              height: 48,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, size: 19, color: color),
+                  const SizedBox(width: 6),
+                  Text(label,
+                      style: AppTypography.bodyMedium.copyWith(color: color)),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -370,6 +399,7 @@ class LrcEditorPage extends StatefulWidget {
 class _LrcEditorPageState extends State<LrcEditorPage> {
   late final TextEditingController _text =
       TextEditingController(text: widget.initial);
+  bool _confirming = false;
 
   @override
   void dispose() {
@@ -380,12 +410,19 @@ class _LrcEditorPageState extends State<LrcEditorPage> {
   bool get _dirty => _text.text.trim() != widget.initial.trim();
 
   Future<void> _cancel() async {
+    if (_confirming) return;
     final navigator = Navigator.of(context);
-    if (_dirty &&
-        !await confirmAction(context, title: '放弃修改？', confirm: '放弃')) {
-      return;
+    if (_dirty) {
+      _confirming = true;
+      try {
+        if (!await confirmAction(context, title: '放弃修改？', confirm: '放弃')) {
+          return;
+        }
+      } finally {
+        _confirming = false;
+      }
     }
-    navigator.pop();
+    if (mounted) navigator.pop();
   }
 
   @override
