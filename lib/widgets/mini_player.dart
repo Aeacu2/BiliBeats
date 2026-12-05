@@ -61,7 +61,7 @@ class MiniPlayer extends StatelessWidget {
         final extra = (scaler.scale(16) - 16) + (scaler.scale(13) - 13);
 
         return AnimatedSize(
-          duration: AppMotion.base,
+          duration: AppMotion.durationOf(context, AppMotion.base),
           curve: AppMotion.standard,
           alignment: Alignment.bottomCenter,
           child: !visible
@@ -87,7 +87,7 @@ class MiniPlayer extends StatelessWidget {
                           height: _height + (extra > 0 ? extra : 0),
                           child: track == null
                               ? _preparingOnly(preparing!)
-                              : _active(track, preparing),
+                              : _active(context, track, preparing),
                         ),
                       ),
                     ),
@@ -139,7 +139,7 @@ class MiniPlayer extends StatelessWidget {
     );
   }
 
-  Widget _active(Track track, Track? preparing) {
+  Widget _active(BuildContext context, Track track, Track? preparing) {
     final playing = handler.playingNotifier.value;
     final artist = LibraryController.artistOf(track);
     return Stack(
@@ -162,6 +162,10 @@ class MiniPlayer extends StatelessWidget {
                           : handler.skipToPrevious();
                     },
                     child: InkWell(
+                      borderRadius: const BorderRadius.horizontal(
+                        left: Radius.circular(AppRadius.lg),
+                        right: Radius.circular(AppRadius.md),
+                      ),
                       onTap: onTap,
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(10, 0, 4, 0),
@@ -220,8 +224,17 @@ class MiniPlayer extends StatelessWidget {
             ),
             _button(
               tooltip: playing ? '暂停' : '播放',
-              icon: playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-              size: 36,
+              icon: AnimatedSwitcher(
+                duration: AppMotion.durationOf(context, AppMotion.instant),
+                transitionBuilder: (child, animation) =>
+                    ScaleTransition(scale: animation, child: child),
+                child: Icon(
+                  playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                  key: ValueKey(playing),
+                  size: 36,
+                  color: AppColors.textPrimary,
+                ),
+              ),
               onPressed: () {
                 Haptics.light();
                 handler.togglePlayPause();
@@ -229,8 +242,8 @@ class MiniPlayer extends StatelessWidget {
             ),
             _button(
               tooltip: '下一首',
-              icon: Icons.skip_next_rounded,
-              size: 34,
+              icon: const Icon(Icons.skip_next_rounded,
+                  size: 34, color: AppColors.textPrimary),
               onPressed: () {
                 Haptics.selection();
                 handler.skipToNext();
@@ -257,8 +270,7 @@ class MiniPlayer extends StatelessWidget {
 
   Widget _button({
     required String tooltip,
-    required IconData icon,
-    required double size,
+    required Widget icon,
     required VoidCallback onPressed,
   }) {
     return SizedBox(
@@ -268,7 +280,7 @@ class MiniPlayer extends StatelessWidget {
         tooltip: tooltip,
         padding: EdgeInsets.zero,
         onPressed: onPressed,
-        icon: Icon(icon, size: size, color: AppColors.textPrimary),
+        icon: icon,
       ),
     );
   }

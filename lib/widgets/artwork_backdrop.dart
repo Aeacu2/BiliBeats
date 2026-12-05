@@ -25,7 +25,7 @@ class ArtworkBackdrop extends StatelessWidget {
         children: [
           const ColoredBox(color: AppColors.background),
           AnimatedSwitcher(
-            duration: AppMotion.ambient,
+            duration: AppMotion.durationOf(context, AppMotion.ambient),
             child: coverUrl.isEmpty
                 ? const SizedBox.expand()
                 : SizedBox.expand(

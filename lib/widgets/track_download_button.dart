@@ -8,6 +8,7 @@ import '../services/database_service.dart';
 import '../services/download_manager.dart';
 import '../theme/app_theme.dart';
 import '../theme/haptics.dart';
+import '../theme/motion.dart';
 import 'progress_ring.dart';
 
 /// A context-aware download/play button with an Apple Music–style progress
@@ -162,22 +163,40 @@ class _TrackDownloadButtonState extends State<TrackDownloadButton> {
       tooltip = '下载';
     }
 
+    final Widget control = task != null
+        ? ProgressRing(
+            key: const ValueKey('progress'),
+            fraction: task.fraction,
+            size: widget.size + 12,
+            child: glyph,
+          )
+        : KeyedSubtree(
+            key: ValueKey(_isDownloaded
+                ? (widget.onPlay != null ? 'play' : 'done')
+                : 'idle'),
+            child: glyph,
+          );
+
     return Tooltip(
       message: tooltip,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: SizedBox(
-          width: _box,
-          height: _box,
-          child: Center(
-            child: task == null
-                ? glyph
-                : ProgressRing(
-                    fraction: task.fraction,
-                    size: widget.size + 12,
-                    child: glyph,
-                  ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: _box,
+            height: _box,
+            child: Center(
+              child: AnimatedSwitcher(
+                duration: AppMotion.durationOf(context, AppMotion.instant),
+                switchInCurve: AppMotion.standard,
+                switchOutCurve: AppMotion.standardReverse,
+                transitionBuilder: (child, animation) =>
+                    ScaleTransition(scale: animation, child: child),
+                child: control,
+              ),
+            ),
           ),
         ),
       ),

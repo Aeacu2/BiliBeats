@@ -13,8 +13,11 @@ class AppColors {
   static const Color accent30 = Color(0x4DFF3366); // accent 30%
   static const Color accent22 = Color(0x38FF3366); // accent 22%
   static const Color accent50 = Color(0x80FF3366); // accent 50%
+  static const Color black08 = Color(0x14000000); // black 8%
+  static const Color black12 = Color(0x1F000000); // black 12%
   static const Color black50 = Color(0x80000000); // black 50%
   static const Color black55 = Color(0x8C000000); // black 55%
+  static const Color white06 = Color(0x0FFFFFFF); // white 6%
   static const Color white10 = Color(0x1AFFFFFF); // white 10%
   static const Color white12 = Color(0x1FFFFFFF); // white 12%
   static const Color white24 = Color(0x3DFFFFFF); // white 24%
@@ -143,6 +146,10 @@ class AppTheme {
         onPrimary: AppColors.textPrimary,
       ),
       splashFactory: InkSparkle.splashFactory,
+      highlightColor: AppColors.white10,
+      splashColor: AppColors.white12,
+      hoverColor: AppColors.white06,
+      focusColor: AppColors.white12,
     );
 
     return base.copyWith(
@@ -175,6 +182,7 @@ class AppTheme {
       dialogTheme: const DialogThemeData(
         backgroundColor: AppColors.backgroundElevated,
         surfaceTintColor: Colors.transparent,
+        clipBehavior: Clip.antiAlias,
         titleTextStyle: AppTypography.headline,
         contentTextStyle: AppTypography.bodyMedium,
         shape: RoundedRectangleBorder(
@@ -184,11 +192,23 @@ class AppTheme {
       bottomSheetTheme: const BottomSheetThemeData(
         backgroundColor: AppColors.backgroundElevated,
         surfaceTintColor: Colors.transparent,
+        clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(
             top: Radius.circular(AppRadius.xl),
           ),
         ),
+      ),
+      switchTheme: const SwitchThemeData(
+        thumbColor: WidgetStateProperty<Color?>.fromMap({
+          WidgetState.selected: AppColors.textPrimary,
+          WidgetState.any: AppColors.textMuted,
+        }),
+        trackColor: WidgetStateProperty<Color?>.fromMap({
+          WidgetState.selected: AppColors.accent,
+          WidgetState.any: AppColors.white12,
+        }),
+        trackOutlineColor: WidgetStatePropertyAll(Colors.transparent),
       ),
       popupMenuTheme: const PopupMenuThemeData(
         color: AppColors.backgroundElevated,

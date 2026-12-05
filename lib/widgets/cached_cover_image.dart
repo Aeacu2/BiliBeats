@@ -498,7 +498,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     }
 
     return AnimatedSwitcher(
-      duration: AppMotion.fast,
+      duration: AppMotion.durationOf(context, AppMotion.fast),
       switchInCurve: AppMotion.standard,
       child: SizedBox(
         key: ValueKey(validDims ? _status : _CoverStatus.failed),

@@ -56,8 +56,7 @@ class NowPlayingPage extends StatefulWidget {
       return;
     }
     _open = true;
-    final media = MediaQuery.of(context);
-    final reduceMotion = media.disableAnimations || media.accessibleNavigation;
+    final reduceMotion = AppMotion.reduceMotionOf(context);
     try {
       await Navigator.of(context).push(PageRouteBuilder<void>(
         settings: const RouteSettings(name: _routeName),
@@ -255,8 +254,6 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
   static const double _reach = 12;
 
   Widget _player(Track track) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context) ||
-        MediaQuery.accessibleNavigationOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         final space = _Spacing.of(
@@ -271,7 +268,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                 padding: EdgeInsets.fromLTRB(
                     _gutter, space.aboveArt, _gutter, space.belowArt),
                 child: AnimatedSwitcher(
-                  duration: reduceMotion ? Duration.zero : AppMotion.base,
+                  duration: AppMotion.durationOf(context, AppMotion.base),
                   switchInCurve: AppMotion.standard,
                   switchOutCurve: AppMotion.standardReverse,
                   child: _showLyrics
@@ -384,13 +381,21 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                       ),
                     )
                   else ...[
-                    if (_showLyrics)
-                      IconButton(
-                        tooltip: '歌词选项',
-                        onPressed: _openLyricsSheet,
-                        icon: const Icon(Icons.tune_rounded,
-                            color: AppColors.textPrimary, size: 22),
-                      ),
+                    AnimatedSwitcher(
+                      duration: AppMotion.durationOf(context, AppMotion.fast),
+                      switchInCurve: AppMotion.standard,
+                      switchOutCurve: AppMotion.standardReverse,
+                      child: _showLyrics
+                          ? IconButton(
+                              key: const ValueKey('lyrics-options'),
+                              tooltip: '歌词选项',
+                              onPressed: _openLyricsSheet,
+                              icon: const Icon(Icons.tune_rounded,
+                                  color: AppColors.textPrimary, size: 22),
+                            )
+                          : const SizedBox.shrink(
+                              key: ValueKey('no-lyrics-options')),
+                    ),
                     IconButton(
                       tooltip: '歌词',
                       onPressed: _toggleLyrics,
@@ -457,8 +462,6 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
 
   Widget _titleRow(Track track) {
     final library = AppServices.instance.library;
-    final reduceMotion = MediaQuery.disableAnimationsOf(context) ||
-        MediaQuery.accessibleNavigationOf(context);
     return Row(
       children: [
         const SizedBox(width: _reach),
@@ -498,7 +501,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                 await DatabaseService.toggleFavorite(track);
               },
               icon: AnimatedSwitcher(
-                duration: reduceMotion ? Duration.zero : AppMotion.fast,
+                duration: AppMotion.durationOf(context, AppMotion.fast),
                 transitionBuilder: (child, animation) =>
                     ScaleTransition(scale: animation, child: child),
                 child: Icon(
@@ -629,8 +632,8 @@ class _Artwork extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final media = MediaQuery.of(context);
-    final reduceMotion = media.disableAnimations || media.accessibleNavigation;
+    final baseDuration = AppMotion.durationOf(context, AppMotion.base);
+    final slowDuration = AppMotion.durationOf(context, AppMotion.slow);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -651,7 +654,7 @@ class _Artwork extends StatelessWidget {
                 valueListenable: handler.playingNotifier,
                 builder: (context, playing, child) => AnimatedScale(
                   scale: playing ? 1.0 : 0.88,
-                  duration: reduceMotion ? Duration.zero : AppMotion.slow,
+                  duration: slowDuration,
                   curve: AppMotion.springBouncy,
                   child: child,
                 ),
@@ -673,7 +676,7 @@ class _Artwork extends StatelessWidget {
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(AppRadius.lg),
                     child: AnimatedSwitcher(
-                      duration: reduceMotion ? Duration.zero : AppMotion.base,
+                      duration: baseDuration,
                       child: CachedCoverImage(
                         key: ValueKey('${track.id}${track.coverUrl}'),
                         url: track.coverUrl,
@@ -825,13 +828,13 @@ class _PlayButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context) ||
-        MediaQuery.accessibleNavigationOf(context);
     return Material(
       color: AppColors.textPrimary,
       shape: const CircleBorder(),
       child: InkWell(
         customBorder: const CircleBorder(),
+        highlightColor: AppColors.black08,
+        splashColor: AppColors.black12,
         onTap: onPressed,
         child: SizedBox(
           width: size,
@@ -839,7 +842,7 @@ class _PlayButton extends StatelessWidget {
           child: Tooltip(
             message: playing ? '暂停' : '播放',
             child: AnimatedSwitcher(
-              duration: reduceMotion ? Duration.zero : AppMotion.instant,
+              duration: AppMotion.durationOf(context, AppMotion.instant),
               transitionBuilder: (child, animation) =>
                   ScaleTransition(scale: animation, child: child),
               child: Icon(

@@ -275,6 +275,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
               color: AppColors.background,
               // The shape of the row's own ripple, also while it is dragged.
               borderRadius: BorderRadius.circular(AppRadius.md),
+              clipBehavior: Clip.antiAlias,
               child: SongTile(
                 track: track,
                 showActions: false,

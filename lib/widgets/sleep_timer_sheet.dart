@@ -108,6 +108,8 @@ class _Choice extends StatelessWidget {
       shape: const StadiumBorder(),
       child: InkWell(
         customBorder: const StadiumBorder(),
+        highlightColor: selected ? AppColors.black08 : null,
+        splashColor: selected ? AppColors.black12 : null,
         onTap: onTap,
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 48),

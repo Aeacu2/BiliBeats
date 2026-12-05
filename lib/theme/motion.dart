@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
-import 'package:flutter/animation.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/widgets.dart';
 
 /// Single source of truth for motion, the kinetic counterpart to [AppColors].
 ///
@@ -53,6 +53,15 @@ class AppMotion {
   /// the focal interactive element — the album art breathing on play/pause —
   /// where a touch of physical life reads as premium rather than decorative.
   static final Curve springBouncy = SpringCurve(stiffness: 210, damping: 16);
+
+  /// Whether motion should be suppressed for accessibility.
+  static bool reduceMotionOf(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context) ||
+      MediaQuery.accessibleNavigationOf(context);
+
+  /// Returns [duration], or [Duration.zero] when reduced motion is active.
+  static Duration durationOf(BuildContext context, Duration duration) =>
+      reduceMotionOf(context) ? Duration.zero : duration;
 }
 
 /// A [Curve] backed by a real damped-spring simulation, so implicit animations

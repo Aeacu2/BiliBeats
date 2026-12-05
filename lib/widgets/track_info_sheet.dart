@@ -231,30 +231,41 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
               Semantics(
                 button: true,
                 label: '更换封面',
-                child: GestureDetector(
-                  onTap: _busy ? null : _changeCover,
-                  child: Stack(
-                    alignment: Alignment.bottomRight,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(AppRadius.md),
-                        child: CachedCoverImage(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  child: SizedBox(
+                    width: 104,
+                    height: 104,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        CachedCoverImage(
                           url: _cover,
                           width: 104,
                           height: 104,
                         ),
-                      ),
-                      Container(
-                        margin: const EdgeInsets.all(6),
-                        padding: const EdgeInsets.all(5),
-                        decoration: const BoxDecoration(
-                          color: AppColors.black55,
-                          shape: BoxShape.circle,
+                        Align(
+                          alignment: Alignment.bottomRight,
+                          child: Container(
+                            margin: const EdgeInsets.all(6),
+                            padding: const EdgeInsets.all(5),
+                            decoration: const BoxDecoration(
+                              color: AppColors.black55,
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(Icons.photo_camera_outlined,
+                                color: AppColors.textPrimary, size: 15),
+                          ),
                         ),
-                        child: const Icon(Icons.photo_camera_outlined,
-                            color: AppColors.textPrimary, size: 15),
-                      ),
-                    ],
+                        Material(
+                          type: MaterialType.transparency,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(AppRadius.md),
+                            onTap: _busy ? null : _changeCover,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

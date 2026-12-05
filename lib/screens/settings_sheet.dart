@@ -452,11 +452,6 @@ class _Toggle extends StatelessWidget {
       title: Text(label, style: AppTypography.body),
       value: value,
       onChanged: onChanged,
-      activeThumbColor: Colors.white,
-      activeTrackColor: AppColors.accent,
-      inactiveThumbColor: AppColors.textMuted,
-      inactiveTrackColor: AppColors.white12,
-      trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
     );
   }
 }

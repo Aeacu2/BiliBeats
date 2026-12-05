@@ -7,6 +7,7 @@ import '../services/bilibili_sdk.dart';
 import '../services/quality_upgrade_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/haptics.dart';
+import '../theme/motion.dart';
 import '../utils/snack.dart';
 import 'bili_account_sheet.dart';
 import 'empty_state.dart';
@@ -164,75 +165,68 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
   }
 
   Widget _buildBody() {
+    final Widget content;
     if (_state == QualityScanState.scanning) {
       final progress = _total > 0 ? _scanned / _total : 0.0;
-      return Expanded(
-        child: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const SizedBox(height: 32),
-              SizedBox(
-                width: 48,
-                height: 48,
-                child: CircularProgressIndicator(
-                  value: _total > 0 ? progress : null,
-                  strokeWidth: 3,
-                  color: AppColors.accent,
-                  backgroundColor: AppColors.white10,
-                ),
-              ),
-              const SizedBox(height: 20),
-              Text(
-                '正在检查音质... ($_scanned/$_total)',
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                '对比本地文件与 B 站最新可用流...',
-                style: AppTypography.caption,
-              ),
-              const SizedBox(height: 24),
-              TextButton(
-                onPressed: _scan.stop,
-                child: const Text('停止检查',
-                    style: TextStyle(color: AppColors.textFaint)),
-              ),
-              const SizedBox(height: 40),
-            ],
-          ),
-        ),
-      );
-    }
-
-    if (_state == QualityScanState.stopped) {
-      return Expanded(
-        child: Center(
-          child: TextButton(
-            onPressed: () => unawaited(_scan.start()),
-            child: const Text('重新检查'),
-          ),
-        ),
-      );
-    }
-
-    if (_state == QualityScanState.finished) {
-      if (_candidates.isEmpty) {
-        return Expanded(
-          child: EmptyState(
-            icon: Icons.verified_rounded,
-            title: _total == 0 ? '暂无已下载的在线歌曲' : '当前所有歌曲已是最高音质',
-          ),
-        );
-      }
-
-      final upgradingAny = _upgradingAll || _scan.upgradingIds.isNotEmpty;
-      return Expanded(
+      content = Center(
+        key: const ValueKey('scanning'),
         child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const SizedBox(height: 32),
+            SizedBox(
+              width: 48,
+              height: 48,
+              child: CircularProgressIndicator(
+                value: _total > 0 ? progress : null,
+                strokeWidth: 3,
+                color: AppColors.accent,
+                backgroundColor: AppColors.white10,
+              ),
+            ),
+            const SizedBox(height: 20),
+            Text(
+              '正在检查音质... ($_scanned/$_total)',
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '对比本地文件与 B 站最新可用流...',
+              style: AppTypography.caption,
+            ),
+            const SizedBox(height: 24),
+            TextButton(
+              onPressed: _scan.stop,
+              child: const Text('停止检查',
+                  style: TextStyle(color: AppColors.textFaint)),
+            ),
+            const SizedBox(height: 40),
+          ],
+        ),
+      );
+    } else if (_state == QualityScanState.stopped) {
+      content = Center(
+        key: const ValueKey('stopped'),
+        child: TextButton(
+          onPressed: () => unawaited(_scan.start()),
+          child: const Text('重新检查'),
+        ),
+      );
+    } else if (_state == QualityScanState.finished) {
+      if (_candidates.isEmpty) {
+        content = EmptyState(
+          key: const ValueKey('empty'),
+          icon: Icons.verified_rounded,
+          title: _total == 0 ? '暂无已下载的在线歌曲' : '当前所有歌曲已是最高音质',
+        );
+      } else {
+        final upgradingAny = _upgradingAll || _scan.upgradingIds.isNotEmpty;
+        content = Column(
+          key: const ValueKey('results'),
           children: [
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
@@ -251,6 +245,8 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
             ),
             Expanded(
               child: ListView.builder(
+                padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
+                itemExtent: SongTile.extentOf(context),
                 itemCount: _candidates.length,
                 itemBuilder: (context, index) {
                   final candidate = _candidates[index];
@@ -329,11 +325,20 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
               ),
             ),
           ],
-        ),
-      );
+        );
+      }
+    } else {
+      content = const SizedBox.shrink(key: ValueKey('idle'));
     }
 
-    return const SizedBox.shrink();
+    return Expanded(
+      child: AnimatedSwitcher(
+        duration: AppMotion.durationOf(context, AppMotion.fast),
+        switchInCurve: AppMotion.standard,
+        switchOutCurve: AppMotion.standardReverse,
+        child: content,
+      ),
+    );
   }
 
   @override

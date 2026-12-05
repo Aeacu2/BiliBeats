@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
+import '../theme/motion.dart';
 
 /// Opens the app's one kind of bottom sheet: rounded, elevated surface with a
 /// grab handle. Content sizes itself; pass [expand] for a tall, scrollable
@@ -10,11 +11,19 @@ Future<T?> showAppSheet<T>(
   required WidgetBuilder builder,
   bool expand = false,
 }) {
+  final reduceMotion = AppMotion.reduceMotionOf(context);
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
+    clipBehavior: Clip.antiAlias,
     backgroundColor: AppColors.backgroundElevated,
+    sheetAnimationStyle: AnimationStyle(
+      duration: reduceMotion ? Duration.zero : AppMotion.base,
+      reverseDuration: reduceMotion ? Duration.zero : AppMotion.fast,
+      curve: AppMotion.standard,
+      reverseCurve: AppMotion.standardReverse,
+    ),
     builder: (context) {
       final body = Column(
         mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
@@ -220,7 +229,7 @@ class SheetAction extends StatelessWidget {
 }
 
 /// The filled, full-width button that ends a form or leads a sheet.
-class PrimaryButton extends StatelessWidget {
+class PrimaryButton extends StatefulWidget {
   final String label;
   final IconData? icon;
   final VoidCallback? onPressed;
@@ -241,61 +250,92 @@ class PrimaryButton extends StatelessWidget {
   });
 
   @override
+  State<PrimaryButton> createState() => _PrimaryButtonState();
+}
+
+class _PrimaryButtonState extends State<PrimaryButton> {
+  bool _pressed = false;
+
+  @override
+  void didUpdateWidget(covariant PrimaryButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onPressed == null) _pressed = false;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final enabled = onPressed != null || progress != null;
-    final foreground = secondary || progress != null
+    final enabled = widget.onPressed != null || widget.progress != null;
+    final lightFill = !widget.secondary && widget.progress == null;
+    final foreground = !lightFill
         ? (enabled ? AppColors.textPrimary : AppColors.textFaint)
         : AppColors.background;
-    final fill = secondary || progress != null
+    final fill = !lightFill
         ? AppColors.white10
         : (enabled ? AppColors.textPrimary : AppColors.white24);
+    final instant = AppMotion.durationOf(context, AppMotion.instant);
+    final reduceMotion = AppMotion.reduceMotionOf(context);
+    final pressed = widget.onPressed != null && _pressed;
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(AppRadius.pill),
-      child: Stack(
-        children: [
-          Positioned.fill(child: ColoredBox(color: fill)),
-          if (progress != null)
-            Positioned.fill(
-              child: FractionallySizedBox(
-                alignment: Alignment.centerLeft,
-                widthFactor: progress!.clamp(0.0, 1.0),
-                child: const ColoredBox(color: AppColors.accent50),
+    return AnimatedScale(
+      scale: !reduceMotion && pressed ? 0.98 : 1.0,
+      duration: instant,
+      curve: AppMotion.standard,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        child: Stack(
+          children: [
+            Positioned.fill(child: ColoredBox(color: fill)),
+            if (widget.progress != null)
+              Positioned.fill(
+                child: AnimatedFractionallySizedBox(
+                  duration: AppMotion.durationOf(context, AppMotion.fast),
+                  curve: AppMotion.standard,
+                  alignment: Alignment.centerLeft,
+                  widthFactor: widget.progress!.clamp(0.0, 1.0),
+                  child: const ColoredBox(color: AppColors.accent50),
+                ),
               ),
-            ),
-          Material(
-            type: MaterialType.transparency,
-            child: InkWell(
-              onTap: onPressed,
-              child: SizedBox(
-                height: 48,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      if (icon != null) ...[
-                        Icon(icon, color: foreground, size: 22),
-                        const SizedBox(width: 6),
-                      ],
-                      Flexible(
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTypography.body.copyWith(
-                            fontWeight: FontWeight.w600,
-                            color: foreground,
+            Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                customBorder: const StadiumBorder(),
+                highlightColor:
+                    lightFill ? AppColors.black08 : AppColors.white10,
+                splashColor: lightFill ? AppColors.black12 : AppColors.white12,
+                onHighlightChanged: (v) {
+                  if (_pressed != v) setState(() => _pressed = v);
+                },
+                onTap: widget.onPressed,
+                child: SizedBox(
+                  height: 48,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (widget.icon != null) ...[
+                          Icon(widget.icon, color: foreground, size: 22),
+                          const SizedBox(width: 6),
+                        ],
+                        Flexible(
+                          child: Text(
+                            widget.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTypography.body.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: foreground,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

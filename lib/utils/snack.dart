@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
+import '../theme/motion.dart';
 
 OverlayEntry? _activeToastEntry;
 OverlayState? _activeToastOverlay;
@@ -80,13 +81,19 @@ void showAppToast(
 
   _removeActiveToast();
 
+  final visible = ValueNotifier<bool>(true);
   late final OverlayEntry entry;
   entry = OverlayEntry(
     builder: (overlayContext) => Positioned.fill(
       child: IgnorePointer(
         child: _ToastPill(
           message: message,
+          visible: visible,
+          onHidden: () {
+            if (identical(_activeToastEntry, entry)) _removeActiveToast();
+          },
           onDispose: () {
+            visible.dispose();
             if (!identical(_activeToastEntry, entry)) return;
             _activeToastTimer?.cancel();
             _activeToastTimer = null;
@@ -102,30 +109,80 @@ void showAppToast(
   overlay.insert(entry);
   _activeToastTimer = Timer(duration, () {
     if (!identical(_activeToastEntry, entry)) return;
-    _activeToastEntry = null;
-    _activeToastOverlay = null;
     _activeToastTimer = null;
-    if (overlay.mounted) {
-      entry
-        ..remove()
-        ..dispose();
-    }
+    visible.value = false;
   });
 }
 
 class _ToastPill extends StatefulWidget {
   final String message;
+  final ValueNotifier<bool> visible;
+  final VoidCallback onHidden;
   final VoidCallback onDispose;
 
-  const _ToastPill({required this.message, required this.onDispose});
+  const _ToastPill({
+    required this.message,
+    required this.visible,
+    required this.onHidden,
+    required this.onDispose,
+  });
 
   @override
   State<_ToastPill> createState() => _ToastPillState();
 }
 
-class _ToastPillState extends State<_ToastPill> {
+class _ToastPillState extends State<_ToastPill>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: AppMotion.fast,
+    reverseDuration: AppMotion.instant,
+  );
+  late final CurvedAnimation _opacity = CurvedAnimation(
+    parent: _controller,
+    curve: AppMotion.standard,
+    reverseCurve: AppMotion.standardReverse,
+  );
+  late final Animation<Offset> _slide = Tween<Offset>(
+    begin: const Offset(0, 0.25),
+    end: Offset.zero,
+  ).animate(_opacity);
+  bool _started = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.visible.addListener(_onVisibilityChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    if (AppMotion.reduceMotionOf(context)) {
+      _controller.value = 1.0;
+    } else {
+      _controller.forward();
+    }
+  }
+
+  void _onVisibilityChanged() {
+    if (!mounted || widget.visible.value) return;
+    if (AppMotion.reduceMotionOf(context)) {
+      widget.onHidden();
+    } else {
+      _controller.reverse().whenComplete(() {
+        if (mounted) widget.onHidden();
+      });
+    }
+  }
+
   @override
   void dispose() {
+    widget.visible.removeListener(_onVisibilityChanged);
+    _opacity.dispose();
+    _controller.dispose();
     widget.onDispose();
     super.dispose();
   }
@@ -140,21 +197,27 @@ class _ToastPillState extends State<_ToastPill> {
           padding: const EdgeInsets.symmetric(horizontal: 48, vertical: 12),
           child: Align(
             alignment: Alignment.bottomCenter,
-            child: Material(
-              color: AppColors.fieldFill,
-              shape: const StadiumBorder(
-                side: BorderSide(color: AppColors.hairline),
-              ),
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                child: Text(
-                  widget.message,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: AppTypography.bodyMedium
-                      .copyWith(color: AppColors.textPrimary),
+            child: FadeTransition(
+              opacity: _opacity,
+              child: SlideTransition(
+                position: _slide,
+                child: Material(
+                  color: AppColors.fieldFill,
+                  shape: const StadiumBorder(
+                    side: BorderSide(color: AppColors.hairline),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 18, vertical: 12),
+                    child: Text(
+                      widget.message,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: AppTypography.bodyMedium
+                          .copyWith(color: AppColors.textPrimary),
+                    ),
+                  ),
                 ),
               ),
             ),

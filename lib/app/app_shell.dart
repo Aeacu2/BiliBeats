@@ -36,13 +36,23 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
+class _AppShellState extends State<AppShell>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   final AppServices _services = AppServices.instance;
 
   final TextEditingController _searchText = TextEditingController();
   final FocusNode _searchFocus = FocusNode();
   final ValueNotifier<String> _query = ValueNotifier('');
   bool _searchActive = false;
+  late final AnimationController _searchAnim = AnimationController(
+    vsync: this,
+    duration: AppMotion.fast,
+  );
+  late final CurvedAnimation _searchCurve = CurvedAnimation(
+    parent: _searchAnim,
+    curve: AppMotion.standard,
+    reverseCurve: AppMotion.standardReverse,
+  );
 
   StreamSubscription<String>? _messagesSub;
   StreamSubscription<DownloadFailure>? _downloadErrorsSub;
@@ -74,6 +84,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _localSongsSub?.cancel();
     _searchFocus.removeListener(_syncSearchActive);
     _searchText.removeListener(_onSearchTextChanged);
+    _searchCurve.dispose();
+    _searchAnim.dispose();
     _searchFocus.dispose();
     _searchText.dispose();
     _query.dispose();
@@ -118,6 +130,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void _syncSearchActive() {
     if (_searchActive || !_searchFocus.hasFocus) return;
     setState(() => _searchActive = true);
+    if (AppMotion.reduceMotionOf(context)) {
+      _searchAnim.value = 1.0;
+    } else {
+      _searchAnim.forward();
+    }
   }
 
   Future<void> _submitOnline(String text) async {
@@ -134,6 +151,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _searchFocus.unfocus();
     if (!clearedByText) _services.onlineSearch.clear();
     setState(() => _searchActive = false);
+    if (AppMotion.reduceMotionOf(context)) {
+      _searchAnim.value = 0.0;
+    } else {
+      _searchAnim.reverse();
+    }
   }
 
   @override
@@ -153,32 +175,44 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             Expanded(
               // Home stays alive under search, so leaving search returns
               // to the same lens at the same scroll position.
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  Offstage(
-                    offstage: _searchActive,
-                    child: TickerMode(
-                      enabled: !_searchActive,
-                      child: HomePage(
-                        key: const ValueKey('home'),
-                        onSearch: _searchFocus.requestFocus,
+              child: AnimatedBuilder(
+                animation: _searchAnim,
+                builder: (context, _) {
+                  final settledOnSearch =
+                      _searchActive && _searchAnim.isCompleted;
+                  final searchVisible =
+                      _searchActive || !_searchAnim.isDismissed;
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Offstage(
+                        offstage: settledOnSearch,
+                        child: TickerMode(
+                          enabled: !settledOnSearch,
+                          child: HomePage(
+                            key: const ValueKey('home'),
+                            onSearch: _searchFocus.requestFocus,
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                  AnimatedSwitcher(
-                    duration: AppMotion.fast,
-                    switchInCurve: AppMotion.standard,
-                    switchOutCurve: AppMotion.standardReverse,
-                    child: _searchActive
-                        ? SearchView(
-                            key: const ValueKey('search'),
-                            query: _query,
-                            onSearchOnline: _submitOnline,
-                          )
-                        : const SizedBox.shrink(key: ValueKey('home-shown')),
-                  ),
-                ],
+                      if (searchVisible)
+                        IgnorePointer(
+                          ignoring: !_searchActive,
+                          child: FadeTransition(
+                            opacity: _searchCurve,
+                            child: ColoredBox(
+                              color: AppColors.background,
+                              child: SearchView(
+                                key: const ValueKey('search'),
+                                query: _query,
+                                onSearchOnline: _submitOnline,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
               ),
             ),
             if (!keyboardOpen) const DockedPlayer(),
@@ -243,21 +277,31 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               ),
             ),
           ),
-          if (_searchActive)
-            TextButton(
-              onPressed: _exitSearch,
-              child: const Text('取消',
-                  style: TextStyle(color: AppColors.textPrimary)),
-            )
-          else ...[
-            const _DownloadsButton(),
-            IconButton(
-              tooltip: '设置',
-              onPressed: () => SettingsSheet.show(context),
-              icon: const Icon(Icons.settings_outlined,
-                  color: AppColors.textMuted, size: 23),
-            ),
-          ],
+          AnimatedSwitcher(
+            duration: AppMotion.durationOf(context, AppMotion.fast),
+            switchInCurve: AppMotion.standard,
+            switchOutCurve: AppMotion.standardReverse,
+            child: _searchActive
+                ? TextButton(
+                    key: const ValueKey('cancel'),
+                    onPressed: _exitSearch,
+                    child: const Text('取消',
+                        style: TextStyle(color: AppColors.textPrimary)),
+                  )
+                : Row(
+                    key: const ValueKey('actions'),
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const _DownloadsButton(),
+                      IconButton(
+                        tooltip: '设置',
+                        onPressed: () => SettingsSheet.show(context),
+                        icon: const Icon(Icons.settings_outlined,
+                            color: AppColors.textMuted, size: 23),
+                      ),
+                    ],
+                  ),
+          ),
         ],
       ),
     );

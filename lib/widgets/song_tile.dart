@@ -74,6 +74,8 @@ class SongTile extends StatelessWidget {
       checked: checked,
       child: Material(
         type: MaterialType.transparency,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
           onLongPress: showActions

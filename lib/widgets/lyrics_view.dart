@@ -330,32 +330,48 @@ class _LyricsViewState extends State<LyricsView> {
                 ),
               ),
             ),
-            if (_browsing && !widget.calibrating)
-              Positioned(
-                right: 0,
-                bottom: 10,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_synced && widget.onStartCalibration != null) ...[
-                      _LyricsActionButton(
-                        tooltip: '校准歌词',
-                        icon: Icons.tune_rounded,
-                        onPressed: widget.onStartCalibration!,
-                      ),
-                      const SizedBox(width: 8),
-                    ],
-                    _LyricsActionButton(
-                      tooltip: '回到当前',
-                      icon: Icons.vertical_align_center_rounded,
-                      onPressed: () {
-                        Haptics.selection();
-                        _resume();
-                      },
-                    ),
-                  ],
+            Positioned(
+              right: 0,
+              bottom: 10,
+              child: AnimatedSwitcher(
+                duration: AppMotion.durationOf(context, AppMotion.fast),
+                switchInCurve: AppMotion.standard,
+                switchOutCurve: AppMotion.standardReverse,
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: ScaleTransition(
+                    scale:
+                        Tween<double>(begin: 0.9, end: 1.0).animate(animation),
+                    child: child,
+                  ),
                 ),
+                child: _browsing && !widget.calibrating
+                    ? Row(
+                        key: const ValueKey('browsing-actions'),
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_synced && widget.onStartCalibration != null) ...[
+                            _LyricsActionButton(
+                              tooltip: '校准歌词',
+                              icon: Icons.tune_rounded,
+                              onPressed: widget.onStartCalibration!,
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          _LyricsActionButton(
+                            tooltip: '回到当前',
+                            icon: Icons.vertical_align_center_rounded,
+                            onPressed: () {
+                              Haptics.selection();
+                              _resume();
+                            },
+                          ),
+                        ],
+                      )
+                    : const SizedBox.shrink(
+                        key: ValueKey('no-browsing-actions')),
               ),
+            ),
           ],
         );
       },
@@ -429,6 +445,7 @@ class _Line extends StatelessWidget {
       color = distance <= 1 ? AppColors.white45 : AppColors.white30;
     }
 
+    final styleDuration = AppMotion.durationOf(context, AppMotion.base);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
@@ -438,7 +455,7 @@ class _Line extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             AnimatedDefaultTextStyle(
-              duration: AppMotion.base,
+              duration: styleDuration,
               curve: AppMotion.standard,
               style: lineStyle(synced).copyWith(color: color),
               child: _text(),
@@ -446,7 +463,7 @@ class _Line extends StatelessWidget {
             if (translation != null && translation.isNotEmpty) ...[
               const SizedBox(height: 4),
               AnimatedDefaultTextStyle(
-                duration: AppMotion.base,
+                duration: styleDuration,
                 curve: AppMotion.standard,
                 style: translationStyle.copyWith(
                   color: active ? AppColors.textSecondary : AppColors.white30,

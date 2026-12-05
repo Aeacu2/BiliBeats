@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -39,10 +40,21 @@ class HomePage extends StatefulWidget {
 
 enum _Lens { songs, playlists, artists }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage>
+    with SingleTickerProviderStateMixin {
   LibraryController get _library => AppServices.instance.library;
 
   _Lens _lens = _Lens.songs;
+
+  late final AnimationController _lensFade = AnimationController(
+    vsync: this,
+    value: 1.0,
+    duration: AppMotion.fast,
+  );
+  late final CurvedAnimation _lensOpacity = CurvedAnimation(
+    parent: _lensFade,
+    curve: AppMotion.standard,
+  );
 
   /// Android only: shown until background protection is on or dismissed.
   bool _showProtectionHint = false;
@@ -51,6 +63,13 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     unawaited(_checkProtection());
+  }
+
+  @override
+  void dispose() {
+    _lensOpacity.dispose();
+    _lensFade.dispose();
+    super.dispose();
   }
 
   Future<void> _checkProtection() async {
@@ -66,6 +85,11 @@ class _HomePageState extends State<HomePage> {
     if (lens == _lens) return;
     Haptics.selection();
     setState(() => _lens = lens);
+    if (AppMotion.reduceMotionOf(context)) {
+      _lensFade.value = 1.0;
+    } else {
+      _lensFade.forward(from: 0.0);
+    }
   }
 
   @override
@@ -94,7 +118,10 @@ class _HomePageState extends State<HomePage> {
               pinned: true,
               delegate: _LensBar(lens: _lens, onSelect: _select),
             ),
-            ..._lensBody(context),
+            SliverFadeTransition(
+              opacity: _lensOpacity,
+              sliver: SliverMainAxisGroup(slivers: _lensBody(context)),
+            ),
             const SliverToBoxAdapter(child: SizedBox(height: 24)),
           ],
         );
@@ -259,16 +286,15 @@ class _LensBar extends SliverPersistentHeaderDelegate {
       color: AppColors.background,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: AppColors.fieldFill,
-            borderRadius: BorderRadius.circular(AppRadius.pill),
-          ),
+        child: Material(
+          color: AppColors.fieldFill,
+          shape: const StadiumBorder(),
+          clipBehavior: Clip.antiAlias,
           child: Stack(
             children: [
               // The selected segment's pill slides between positions.
               AnimatedAlign(
-                duration: AppMotion.base,
+                duration: AppMotion.durationOf(context, AppMotion.base),
                 curve: AppMotion.standard,
                 alignment: Alignment(lens.index - 1.0, 0),
                 child: FractionallySizedBox(
@@ -305,6 +331,46 @@ class _LensBar extends SliverPersistentHeaderDelegate {
   }
 }
 
+/// A pill border inset by [inset], so the segment's ink ripple matches
+/// the sliding pill indicator while keeping the full 48 pt tap target.
+class _InsetPillBorder extends StadiumBorder {
+  final EdgeInsets inset;
+
+  const _InsetPillBorder(this.inset);
+
+  Rect _deflate(Rect rect) {
+    final deflated = inset.deflateRect(rect);
+    if (deflated.width >= 0 && deflated.height >= 0) return deflated;
+    return Rect.fromCenter(
+      center: rect.center,
+      width: math.max(0.0, deflated.width),
+      height: math.max(0.0, deflated.height),
+    );
+  }
+
+  @override
+  Path getOuterPath(Rect rect, {TextDirection? textDirection}) =>
+      super.getOuterPath(_deflate(rect), textDirection: textDirection);
+
+  @override
+  Path getInnerPath(Rect rect, {TextDirection? textDirection}) =>
+      super.getInnerPath(_deflate(rect), textDirection: textDirection);
+
+  @override
+  void paint(Canvas canvas, Rect rect, {TextDirection? textDirection}) =>
+      super.paint(canvas, _deflate(rect), textDirection: textDirection);
+
+  @override
+  StadiumBorder scale(double t) => _InsetPillBorder(inset * t);
+
+  @override
+  bool operator ==(Object other) =>
+      other is _InsetPillBorder && other.inset == inset && other.side == side;
+
+  @override
+  int get hashCode => Object.hash(inset, side);
+}
+
 class _LensLabel extends StatelessWidget {
   final String label;
   final bool selected;
@@ -324,10 +390,11 @@ class _LensLabel extends StatelessWidget {
       child: Material(
         type: MaterialType.transparency,
         child: InkWell(
+          customBorder: const _InsetPillBorder(EdgeInsets.all(4)),
           onTap: onTap,
           child: Center(
             child: AnimatedDefaultTextStyle(
-              duration: AppMotion.fast,
+              duration: AppMotion.durationOf(context, AppMotion.fast),
               curve: AppMotion.standard,
               style: AppTypography.headline.copyWith(
                 fontSize: 16,
@@ -457,35 +524,114 @@ class _RecentRail extends StatelessWidget {
           final track = tracks[index];
           return SizedBox(
             width: _size,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(AppRadius.md),
+            child: _MediaCard(
               onTap: () => openTrack(context, track),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(AppRadius.md),
-                    child: CachedCoverImage(
-                      url: track.coverUrl,
-                      width: _size,
-                      height: _size,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    track.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.caption.copyWith(
-                      fontSize: 13,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                ],
+              artwork: CachedCoverImage(
+                url: track.coverUrl,
+                width: _size,
+                height: _size,
               ),
+              labels: [
+                Text(
+                  track.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.caption.copyWith(
+                    fontSize: 13,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ],
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+/// Tactile press card for home media items: compresses gently on press and
+/// highlights strictly inside the artwork's own rounded or circular shape.
+class _MediaCard extends StatefulWidget {
+  final VoidCallback onTap;
+  final bool circle;
+  final Widget artwork;
+  final List<Widget> labels;
+
+  const _MediaCard({
+    required this.onTap,
+    required this.artwork,
+    required this.labels,
+    this.circle = false,
+  });
+
+  @override
+  State<_MediaCard> createState() => _MediaCardState();
+}
+
+class _MediaCardState extends State<_MediaCard> {
+  bool _pressed = false;
+  bool _hovered = false;
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final instant = AppMotion.durationOf(context, AppMotion.instant);
+    final reduceMotion = AppMotion.reduceMotionOf(context);
+    final active = _pressed || _hovered || _focused;
+    final overlayColor = _pressed
+        ? AppColors.white12
+        : active
+            ? AppColors.white06
+            : Colors.transparent;
+    final framed = Stack(
+      fit: StackFit.expand,
+      children: [
+        widget.artwork,
+        IgnorePointer(
+          child: AnimatedContainer(
+            duration: instant,
+            curve: AppMotion.standard,
+            color: overlayColor,
+          ),
+        ),
+      ],
+    );
+    return InkWell(
+      onTap: widget.onTap,
+      onHighlightChanged: (v) {
+        if (_pressed != v) setState(() => _pressed = v);
+      },
+      onHover: (v) {
+        if (_hovered != v) setState(() => _hovered = v);
+      },
+      onFocusChange: (v) {
+        if (_focused != v) setState(() => _focused = v);
+      },
+      splashFactory: NoSplash.splashFactory,
+      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+      child: AnimatedScale(
+        scale: !reduceMotion && _pressed ? 0.96 : 1.0,
+        duration: instant,
+        curve: AppMotion.standard,
+        child: Column(
+          crossAxisAlignment: widget.circle
+              ? CrossAxisAlignment.center
+              : CrossAxisAlignment.start,
+          children: [
+            AspectRatio(
+              aspectRatio: 1,
+              child: widget.circle
+                  ? ClipOval(child: framed)
+                  : ClipRRect(
+                      borderRadius: BorderRadius.circular(AppRadius.md),
+                      child: framed,
+                    ),
+            ),
+            const SizedBox(height: 8),
+            ...widget.labels,
+          ],
+        ),
       ),
     );
   }
@@ -506,65 +652,52 @@ class _PlaylistCard extends StatelessWidget {
 
     return MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.3,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(AppRadius.md),
+      child: _MediaCard(
         onTap: () => PlaylistPage.open(context, playlist.id),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            AspectRatio(
-              aspectRatio: 1,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                child: LayoutBuilder(
-                  builder: (context, box) => Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (cover.isNotEmpty)
-                        CachedCoverImage(
-                          url: cover,
-                          width: box.maxWidth,
-                          height: box.maxWidth,
-                        )
-                      else
-                        ColoredBox(
-                          color: AppColors.fieldFill,
-                          child: Icon(
-                            favorites
-                                ? Icons.favorite_rounded
-                                : Icons.queue_music_rounded,
-                            size: 40,
-                            color: favorites
-                                ? AppColors.accent
-                                : AppColors.white24,
-                          ),
-                        ),
-                      if (favorites && cover.isNotEmpty)
-                        const Positioned(
-                          left: 10,
-                          bottom: 10,
-                          child: Icon(Icons.favorite_rounded,
-                              color: AppColors.accent,
-                              size: 22,
-                              shadows: [
-                                Shadow(color: AppColors.black55, blurRadius: 8),
-                              ]),
-                        ),
-                    ],
+        artwork: LayoutBuilder(
+          builder: (context, box) => Stack(
+            fit: StackFit.expand,
+            children: [
+              if (cover.isNotEmpty)
+                CachedCoverImage(
+                  url: cover,
+                  width: box.maxWidth,
+                  height: box.maxWidth,
+                )
+              else
+                ColoredBox(
+                  color: AppColors.fieldFill,
+                  child: Icon(
+                    favorites
+                        ? Icons.favorite_rounded
+                        : Icons.queue_music_rounded,
+                    size: 40,
+                    color: favorites ? AppColors.accent : AppColors.white24,
                   ),
                 ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              playlist.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppTypography.body.copyWith(fontWeight: FontWeight.w500),
-            ),
-            Text('${playlist.tracks.length} 首', style: AppTypography.caption),
-          ],
+              if (favorites && cover.isNotEmpty)
+                const Positioned(
+                  left: 10,
+                  bottom: 10,
+                  child: Icon(Icons.favorite_rounded,
+                      color: AppColors.accent,
+                      size: 22,
+                      shadows: [
+                        Shadow(color: AppColors.black55, blurRadius: 8),
+                      ]),
+                ),
+            ],
+          ),
         ),
+        labels: [
+          Text(
+            playlist.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppTypography.body.copyWith(fontWeight: FontWeight.w500),
+          ),
+          Text('${playlist.tracks.length} 首', style: AppTypography.caption),
+        ],
       ),
     );
   }
@@ -578,37 +711,29 @@ class _NewPlaylistCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.3,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(AppRadius.md),
+      child: _MediaCard(
         onTap: () => createAndOpenPlaylist(context),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            AspectRatio(
-              aspectRatio: 1,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                  border: Border.all(color: AppColors.hairlineStrong),
-                ),
-                child: const Center(
-                  child: Icon(Icons.add_rounded,
-                      size: 36, color: AppColors.textMuted),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '新建歌单',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppTypography.body.copyWith(
-                fontWeight: FontWeight.w500,
-                color: AppColors.textSecondary,
-              ),
-            ),
-          ],
+        artwork: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(color: AppColors.hairlineStrong),
+          ),
+          child: const Center(
+            child:
+                Icon(Icons.add_rounded, size: 36, color: AppColors.textMuted),
+          ),
         ),
+        labels: [
+          Text(
+            '新建歌单',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppTypography.body.copyWith(
+              fontWeight: FontWeight.w500,
+              color: AppColors.textSecondary,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -623,35 +748,27 @@ class _ArtistCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.3,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(AppRadius.md),
+      child: _MediaCard(
+        circle: true,
         onTap: () => ArtistPage.open(context, artist.name),
-        child: Column(
-          children: [
-            AspectRatio(
-              aspectRatio: 1,
-              child: ClipOval(
-                child: LayoutBuilder(
-                  builder: (context, box) => CachedCoverImage(
-                    url: artist.coverUrl,
-                    width: box.maxWidth,
-                    height: box.maxWidth,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              artist.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: AppTypography.bodyMedium
-                  .copyWith(color: AppColors.textPrimary),
-            ),
-            Text('${artist.tracks.length} 首', style: AppTypography.caption),
-          ],
+        artwork: LayoutBuilder(
+          builder: (context, box) => CachedCoverImage(
+            url: artist.coverUrl,
+            width: box.maxWidth,
+            height: box.maxWidth,
+          ),
         ),
+        labels: [
+          Text(
+            artist.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style:
+                AppTypography.bodyMedium.copyWith(color: AppColors.textPrimary),
+          ),
+          Text('${artist.tracks.length} 首', style: AppTypography.caption),
+        ],
       ),
     );
   }
@@ -670,6 +787,7 @@ class _ProtectionHint extends StatelessWidget {
       child: Material(
         color: AppColors.fieldFill,
         borderRadius: BorderRadius.circular(AppRadius.md),
+        clipBehavior: Clip.antiAlias,
         child: Padding(
           padding: const EdgeInsets.only(left: 14),
           child: Row(

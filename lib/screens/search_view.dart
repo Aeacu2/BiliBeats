@@ -383,6 +383,8 @@ class _SearchPrompt extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
       child: Material(
         type: MaterialType.transparency,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
           borderRadius: BorderRadius.circular(AppRadius.md),
           onTap: onTap,
