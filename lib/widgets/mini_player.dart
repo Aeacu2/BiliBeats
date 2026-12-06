@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/track.dart';
@@ -7,6 +9,7 @@ import '../state/library_controller.dart';
 import '../theme/app_theme.dart';
 import '../theme/haptics.dart';
 import '../theme/motion.dart';
+import '../utils/snack.dart';
 import 'cached_cover_image.dart';
 import 'player_seek_bar.dart';
 
@@ -29,9 +32,9 @@ class MiniPlayer extends StatelessWidget {
     required this.onTap,
   });
 
-  static const double _height = 72;
-  static const double _art = 52;
-  static const double _gutter = 10;
+  static const double _height = 70;
+  static const double _art = 48;
+  static const double _gutter = 14;
 
   static const BorderRadius cardRadius =
       BorderRadius.all(Radius.circular(AppRadius.lg));
@@ -79,16 +82,18 @@ class MiniPlayer extends StatelessWidget {
                         ),
                       ],
                     ),
-                    child: ClipRRect(
-                      borderRadius: cardRadius,
-                      child: Material(
-                        color: AppColors.fieldFill,
-                        child: SizedBox(
-                          height: _height + (extra > 0 ? extra : 0),
-                          child: track == null
-                              ? _preparingOnly(preparing!)
-                              : _active(context, track, preparing),
-                        ),
+                    child: Material(
+                      color: AppColors.surfaceRaised,
+                      shape: const RoundedRectangleBorder(
+                        borderRadius: cardRadius,
+                        side: BorderSide(color: AppColors.hairlineStrong),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: SizedBox(
+                        height: _height + (extra > 0 ? extra : 0),
+                        child: track == null
+                            ? _preparingOnly(preparing!)
+                            : _active(context, track, preparing),
                       ),
                     ),
                   ),
@@ -124,15 +129,19 @@ class MiniPlayer extends StatelessWidget {
         const SizedBox(
           width: 10,
           height: 10,
-          child: CircularProgressIndicator(strokeWidth: 1.5),
+          child: CircularProgressIndicator(
+              strokeWidth: 1.5, color: AppColors.indigo),
         ),
         const SizedBox(width: 7),
         Expanded(
-          child: Text(
-            '正在准备「${preparing.title}」',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: style,
+          child: Semantics(
+            liveRegion: true,
+            child: Text(
+              '正在准备「${preparing.title}」',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
           ),
         ),
       ],
@@ -149,7 +158,9 @@ class MiniPlayer extends StatelessWidget {
             Expanded(
               child: Semantics(
                 button: true,
-                label: '打开播放器：${track.title}，$artist',
+                label: '打开播放器：${track.title}，$artist'
+                    '${preparing == null ? '' : '。正在准备${preparing.title}'}',
+                liveRegion: preparing != null,
                 onTap: onTap,
                 child: ExcludeSemantics(
                   child: GestureDetector(
@@ -157,9 +168,12 @@ class MiniPlayer extends StatelessWidget {
                       final velocity = details.primaryVelocity ?? 0;
                       if (velocity.abs() < 300) return;
                       Haptics.selection();
-                      velocity < 0
-                          ? handler.skipToNext()
-                          : handler.skipToPrevious();
+                      unawaited(_runPlaybackAction(
+                        context,
+                        velocity < 0
+                            ? handler.skipToNext
+                            : handler.skipToPrevious,
+                      ));
                     },
                     child: InkWell(
                       borderRadius: const BorderRadius.horizontal(
@@ -201,7 +215,7 @@ class MiniPlayer extends StatelessWidget {
                                           preparing,
                                           AppTypography.caption.copyWith(
                                             fontSize: 13,
-                                            color: AppColors.accent,
+                                            color: AppColors.indigo,
                                           ),
                                         )
                                       : Text(
@@ -224,6 +238,7 @@ class MiniPlayer extends StatelessWidget {
             ),
             _button(
               tooltip: playing ? '暂停' : '播放',
+              primary: true,
               icon: AnimatedSwitcher(
                 duration: AppMotion.durationOf(context, AppMotion.instant),
                 transitionBuilder: (child, animation) =>
@@ -231,22 +246,22 @@ class MiniPlayer extends StatelessWidget {
                 child: Icon(
                   playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
                   key: ValueKey(playing),
-                  size: 36,
-                  color: AppColors.textPrimary,
+                  size: 28,
+                  color: AppColors.background,
                 ),
               ),
               onPressed: () {
                 Haptics.light();
-                handler.togglePlayPause();
+                unawaited(_runPlaybackAction(context, handler.togglePlayPause));
               },
             ),
             _button(
               tooltip: '下一首',
               icon: const Icon(Icons.skip_next_rounded,
-                  size: 34, color: AppColors.textPrimary),
+                  size: 27, color: AppColors.textPrimary),
               onPressed: () {
                 Haptics.selection();
-                handler.skipToNext();
+                unawaited(_runPlaybackAction(context, handler.skipToNext));
               },
             ),
             const SizedBox(width: 6),
@@ -272,6 +287,7 @@ class MiniPlayer extends StatelessWidget {
     required String tooltip,
     required Widget icon,
     required VoidCallback onPressed,
+    bool primary = false,
   }) {
     return SizedBox(
       width: 52,
@@ -280,9 +296,33 @@ class MiniPlayer extends StatelessWidget {
         tooltip: tooltip,
         padding: EdgeInsets.zero,
         onPressed: onPressed,
-        icon: icon,
+        icon: primary
+            ? DecoratedBox(
+                decoration: const BoxDecoration(
+                  color: AppColors.indigo,
+                  shape: BoxShape.circle,
+                ),
+                child: SizedBox.square(
+                  dimension: 40,
+                  child: Center(child: icon),
+                ),
+              )
+            : icon,
       ),
     );
+  }
+
+  Future<void> _runPlaybackAction(
+    BuildContext context,
+    Future<void> Function() action,
+  ) async {
+    try {
+      await action();
+    } catch (error) {
+      debugPrint('Mini player action failed: $error');
+      if (!context.mounted) return;
+      showAppSnackBar(ScaffoldMessenger.of(context), message: '播放操作失败，请重试');
+    }
   }
 }
 
@@ -344,7 +384,7 @@ class _ProgressState extends State<_Progress> {
                   FractionallySizedBox(
                     alignment: Alignment.centerLeft,
                     widthFactor: fraction,
-                    child: const ColoredBox(color: AppColors.textSecondary),
+                    child: const ColoredBox(color: AppColors.indigo),
                   ),
                 ],
               ),

@@ -412,12 +412,22 @@ class AudioDownloadService {
 
   static Future<bool> _deleteFiles(String id) async {
     final dir = await _dir();
+    // Keep the ready marker and metadata intact if the audio itself cannot
+    // be removed. The caller commits the library change only after this.
+    final audio = File(_audioPath(dir, id));
+    final hadAudio = await audio.exists();
+    if (hadAudio) {
+      try {
+        await audio.delete();
+      } on PathNotFoundException {
+        // The file was removed outside the app after the existence check.
+      }
+    }
+    _downloadedMemo[id] = false;
+
     var deleted = false;
-    // Delete in order: ready first so _statDownloaded immediately returns false,
-    // then audio, then meta, then part. This avoids stale ready->false but m4a orphan.
     for (final path in [
       _readyPath(dir, id),
-      _audioPath(dir, id),
       _metaPath(dir, id),
       _qualityPath(dir, id),
       _pendingQualityPath(dir, id),
@@ -435,8 +445,7 @@ class AudioDownloadService {
         debugPrint('delete download error: $e');
       }
     }
-    _downloadedMemo[id] = false;
-    return deleted;
+    return hadAudio || deleted;
   }
 
   /// Drops what a download that will not be resumed left behind.

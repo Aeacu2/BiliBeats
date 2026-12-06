@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:bilibeats/app/app_services.dart';
 import 'package:bilibeats/app/app_shell.dart';
+import 'package:bilibeats/main.dart';
 import 'package:bilibeats/models/track.dart';
 import 'package:bilibeats/services/audio_player_handler.dart';
 import 'package:bilibeats/services/database_service.dart';
@@ -12,6 +14,7 @@ import 'package:bilibeats/theme/motion.dart';
 import 'package:bilibeats/utils/snack.dart';
 import 'package:bilibeats/widgets/sheet.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'audio_test_harness.dart';
@@ -275,7 +278,10 @@ void main() {
     await tester.tap(find.text('歌手'));
     await tester.pumpAndSettle();
 
-    final artistLabel = find.text('ui_singer_0');
+    final artistLabel = find.descendant(
+      of: find.byType(SliverGrid),
+      matching: find.text('ui_singer_0'),
+    );
     expect(artistLabel, findsOneWidget);
 
     final cardInk = find.ancestor(
@@ -345,6 +351,48 @@ void main() {
     expect(find.text('歌曲'), findsOneWidget);
 
     await finish(tester, handler);
+  });
+
+  testWidgets('downloads are reachable while idle and search has shortcuts',
+      (tester) async {
+    final handler = await boot(tester);
+
+    await tester.tap(find.byTooltip('下载'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('下载管理'), findsOneWidget);
+    Navigator.of(tester.element(find.text('下载管理'))).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('取消'), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('取消'), findsNothing);
+    expect(find.text('歌曲'), findsOneWidget);
+
+    await finish(tester, handler);
+  });
+
+  testWidgets('audio startup failure shows recovery without opening the shell',
+      (tester) async {
+    final startup = Completer<bool>();
+    await tester.pumpWidget(BiliBeatsApp(startup: startup.future));
+    expect(find.text('正在启动播放器…'), findsOneWidget);
+    expect(find.byType(AppShell), findsNothing);
+
+    startup.complete(false);
+    await tester.pumpAndSettle();
+    expect(find.text('无法启动播放器'), findsOneWidget);
+    expect(find.text('复制错误日志'), findsOneWidget);
+    expect(find.byType(AppShell), findsNothing);
   });
 
   testWidgets('toast animates in and dismisses without leaked timers',

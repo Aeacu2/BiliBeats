@@ -82,4 +82,74 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(handler.dispose);
   });
+
+  testWidgets('typing stays local and an online search failure can retry', (
+    tester,
+  ) async {
+    const query = 'retry regression';
+    var searchRequests = 0;
+    var fail = true;
+    BilibiliSdk.requestWith = (url, {cookies}) async {
+      final uri = Uri.parse(url);
+      if (!uri.path.endsWith('/search/type') ||
+          uri.queryParameters['keyword'] != query) {
+        return null;
+      }
+      searchRequests++;
+      return jsonEncode(
+        fail
+            ? {'code': -500}
+            : {
+                'code': 0,
+                'data': {
+                  'result': [
+                    {'bvid': 'retry-success', 'title': 'Recovered result'},
+                  ],
+                },
+              },
+      );
+    };
+    addTearDown(() => BilibiliSdk.requestWith = null);
+
+    final handler = BiliBeatsAudioHandler(
+      player: FakeAudioPlayer(),
+      manageAudioSession: false,
+    );
+    AppServices.init(handler);
+    final search = AppServices.instance.onlineSearch;
+    final text = ValueNotifier('retry');
+    addTearDown(text.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SearchView(query: text, onSearchOnline: search.search),
+        ),
+      ),
+    );
+
+    text.value = query;
+    await tester.pump();
+    expect(searchRequests, 0);
+    expect(find.text('设备上没有匹配的歌曲'), findsOneWidget);
+
+    await tester.tap(find.text('在哔哩哔哩搜索'));
+    await pumpUntil(
+      tester,
+      () => find.text('无法连接哔哩哔哩').evaluate().isNotEmpty,
+    );
+    expect(searchRequests, greaterThan(0));
+    expect(find.text('没有找到匹配结果'), findsNothing);
+
+    fail = false;
+    await tester.tap(find.text('重试'));
+    await pumpUntil(
+      tester,
+      () => find.text('Recovered result').evaluate().isNotEmpty,
+    );
+    expect(find.text('已找到 1 个结果'), findsOneWidget);
+    expect(find.text('无法连接哔哩哔哩'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(handler.dispose);
+  });
 }

@@ -1,4 +1,3 @@
-import 'services/import_download_queue.dart';
 import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
@@ -13,11 +12,13 @@ import 'services/audio_folder.dart';
 import 'services/audio_player_handler.dart';
 import 'services/background_protection.dart';
 import 'services/error_log.dart';
+import 'services/import_download_queue.dart';
 import 'services/local_songs.dart';
 import 'services/track_naming.dart';
 import 'theme/app_theme.dart';
+import 'utils/snack.dart';
 
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
 
   // debugPrint is not compiled out of release builds: titles and file paths
@@ -46,46 +47,47 @@ Future<void> main() async {
     systemNavigationBarContrastEnforced: false,
   ));
 
-  final handler = await AudioService.init(
-    builder: BiliBeatsAudioHandler.new,
-    config: const AudioServiceConfig(
-      androidNotificationChannelId: 'com.bilibeats.channel.audio',
-      androidNotificationChannelName: 'BiliBeats',
-      // Keep the media service in the foreground while paused. With the
-      // default (demote on pause), resuming after an interruption — a
-      // notification sound, a voice message, a call — had to start a
-      // foreground service from the background, which Android 12+ refuses
-      // by killing the app. The handler stops the service itself after a
-      // long pause, so the notification does not linger.
-      androidStopForegroundOnPause: false,
-      // The lock screen never shows artwork larger than this; without it
-      // every cover is decoded at its original size.
-      artDownscaleWidth: 512,
-      artDownscaleHeight: 512,
-    ),
-  );
+  runApp(BiliBeatsApp(startup: _startAudio()));
+}
 
-  AppServices.init(handler);
-  unawaited(TrackNaming.init(handler));
-  // Bring back the last queue, song and position (paused), so a process
-  // killed in the background resumes exactly where it was.
-  final restored = handler.restoreSession();
-  unawaited(restored);
-  // A file opened with BiliBeats plays once the last session is back, not
-  // to be replaced by it.
-  LocalSongs.followOpened(handler, after: restored);
-  unawaited(ImportDownloadQueue.resume());
-  AudioFolder.followLibrary();
+Future<bool> _startAudio() async {
+  try {
+    final handler = await AudioService.init(
+      builder: BiliBeatsAudioHandler.new,
+      config: const AudioServiceConfig(
+        androidNotificationChannelId: 'com.bilibeats.channel.audio',
+        androidNotificationChannelName: 'BiliBeats',
+        // Resuming after an interruption must not need to start a new
+        // foreground service from the background on Android 12+.
+        androidStopForegroundOnPause: false,
+        // Lock-screen covers do not need to decode at full size.
+        artDownscaleWidth: 512,
+        artDownscaleHeight: 512,
+      ),
+    );
 
-  // Android 13+ gates notifications behind a runtime grant on stricter OEM
-  // builds. Fire-and-forget.
-  unawaited(BackgroundProtection.requestNotifications());
+    AppServices.init(handler);
+    unawaited(TrackNaming.init(handler));
+    // Restore the paused queue before playing a file opened with BiliBeats.
+    final restored = handler.restoreSession();
+    unawaited(restored);
+    LocalSongs.followOpened(handler, after: restored);
+    unawaited(ImportDownloadQueue.resume());
+    AudioFolder.followLibrary();
 
-  runApp(const BiliBeatsApp());
+    // Android 13+ gates notifications behind a runtime grant.
+    unawaited(BackgroundProtection.requestNotifications());
+    return true;
+  } catch (error, stack) {
+    ErrorLog.record(error, stack, context: 'Audio startup');
+    return false;
+  }
 }
 
 class BiliBeatsApp extends StatelessWidget {
-  const BiliBeatsApp({super.key});
+  const BiliBeatsApp({super.key, this.startup});
+
+  final Future<bool>? startup;
 
   @override
   Widget build(BuildContext context) {
@@ -97,7 +99,80 @@ class BiliBeatsApp extends StatelessWidget {
       locale: const Locale('zh', 'CN'),
       supportedLocales: const [Locale('zh', 'CN')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      home: const AppShell(),
+      home: startup == null
+          ? const AppShell()
+          : FutureBuilder<bool>(
+              future: startup,
+              builder: (context, snapshot) {
+                if (snapshot.data == true) return const AppShell();
+                return _StartupPage(
+                  failed: snapshot.connectionState == ConnectionState.done,
+                );
+              },
+            ),
+    );
+  }
+}
+
+class _StartupPage extends StatelessWidget {
+  final bool failed;
+
+  const _StartupPage({required this.failed});
+
+  Future<void> _copyLog(BuildContext context) async {
+    var message = '暂无可复制的错误日志';
+    try {
+      final log = await ErrorLog.read();
+      if (log.isNotEmpty) {
+        await Clipboard.setData(ClipboardData(text: log));
+        message = '已复制错误日志';
+      }
+    } catch (_) {
+      message = '无法复制错误日志，请重试';
+    }
+    if (!context.mounted) return;
+    showAppSnackBar(ScaffoldMessenger.of(context), message: message);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (failed)
+                  const Icon(Icons.error_outline_rounded,
+                      color: AppColors.accentSoft, size: 42)
+                else
+                  const CircularProgressIndicator(color: AppColors.indigo),
+                const SizedBox(height: 24),
+                Semantics(
+                  header: true,
+                  liveRegion: true,
+                  child: Text(failed ? '无法启动播放器' : '正在启动播放器…',
+                      textAlign: TextAlign.center, style: AppTypography.title),
+                ),
+                if (failed) ...[
+                  const SizedBox(height: 8),
+                  const Text('请关闭应用后重新打开 BiliBeats。',
+                      textAlign: TextAlign.center,
+                      style: AppTypography.bodyMedium),
+                  const SizedBox(height: 12),
+                  TextButton.icon(
+                    onPressed: () => _copyLog(context),
+                    icon: const Icon(Icons.copy_rounded, size: 18),
+                    label: const Text('复制错误日志'),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

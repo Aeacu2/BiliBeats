@@ -82,60 +82,66 @@ class ArtistPage extends StatelessWidget {
 
         return Scaffold(
           backgroundColor: AppColors.background,
-          body: Column(
-            children: [
-              Expanded(
-                child: CustomScrollView(
-                  slivers: [
-                    SliverAppBar(
-                      pinned: true,
-                      backgroundColor: AppColors.background,
-                      surfaceTintColor: Colors.transparent,
-                      actions: [
-                        // Behind 更多, where the playlist page keeps its menu:
-                        // as a bare button in that spot it made a playlist
-                        // from a tap meant for the menu.
-                        if (tracks.isNotEmpty)
-                          IconButton(
-                            tooltip: '更多',
-                            onPressed: () => _showMenu(context, group),
-                            icon: const Icon(Icons.more_horiz_rounded,
-                                color: AppColors.textSecondary),
+          body: Center(
+            child: ConstrainedBox(
+              constraints:
+                  const BoxConstraints(maxWidth: AppLayout.contentWidth),
+              child: Column(
+                children: [
+                  Expanded(
+                    child: CustomScrollView(
+                      slivers: [
+                        SliverAppBar(
+                          pinned: true,
+                          backgroundColor: AppColors.background,
+                          surfaceTintColor: Colors.transparent,
+                          actions: [
+                            // Behind 更多, where the playlist page keeps its menu:
+                            // as a bare button in that spot it made a playlist
+                            // from a tap meant for the menu.
+                            if (tracks.isNotEmpty)
+                              IconButton(
+                                tooltip: '更多',
+                                onPressed: () => _showMenu(context, group),
+                                icon: const Icon(Icons.more_horiz_rounded,
+                                    color: AppColors.textSecondary),
+                              ),
+                            const SizedBox(width: 4),
+                          ],
+                        ),
+                        SliverToBoxAdapter(
+                          child: CollectionHeader(
+                            title: group.name,
+                            coverUrl: group.coverUrl,
+                            placeholder: Icons.person_rounded,
+                            round: true,
+                            playable: tracks,
+                            count: tracks.length,
                           ),
-                        const SizedBox(width: 4),
+                        ),
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 8, 24),
+                          sliver: SliverFixedExtentList.builder(
+                            itemExtent: SongTile.extentOf(context),
+                            itemCount: tracks.length,
+                            itemBuilder: (context, index) {
+                              final track = tracks[index];
+                              return SongTile(
+                                track: track,
+                                queue: tracks,
+                                onTap: () =>
+                                    openTrack(context, track, queue: tracks),
+                              );
+                            },
+                          ),
+                        ),
                       ],
                     ),
-                    SliverToBoxAdapter(
-                      child: CollectionHeader(
-                        title: group.name,
-                        coverUrl: group.coverUrl,
-                        placeholder: Icons.person_rounded,
-                        round: true,
-                        playable: tracks,
-                        count: tracks.length,
-                      ),
-                    ),
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 8, 24),
-                      sliver: SliverFixedExtentList.builder(
-                        itemExtent: SongTile.extentOf(context),
-                        itemCount: tracks.length,
-                        itemBuilder: (context, index) {
-                          final track = tracks[index];
-                          return SongTile(
-                            track: track,
-                            queue: tracks,
-                            onTap: () =>
-                                openTrack(context, track, queue: tracks),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                  const DockedPlayer(),
+                ],
               ),
-              const DockedPlayer(),
-            ],
+            ),
           ),
         );
       },

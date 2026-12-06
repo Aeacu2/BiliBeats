@@ -50,8 +50,8 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
   Timer? _pendingTimer;
 
   static const TextStyle _time = TextStyle(
-    color: AppColors.textMuted,
-    fontSize: 11.5,
+    color: AppColors.textSecondary,
+    fontSize: 12,
     fontWeight: FontWeight.w500,
     fontFeatures: [FontFeature.tabularFigures()],
   );
@@ -125,57 +125,65 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
           children: [
             SliderTheme(
               data: SliderTheme.of(context).copyWith(
-                trackHeight: _drag == null ? 3 : 5,
-                activeTrackColor: AppColors.textPrimary,
+                trackHeight: _drag == null ? 4 : 6,
+                activeTrackColor: AppColors.indigo,
                 inactiveTrackColor: AppColors.white24,
-                thumbColor: AppColors.textPrimary,
-                overlayColor: AppColors.white12,
+                thumbColor: AppColors.indigo,
+                overlayColor: AppColors.indigo.withValues(alpha: 0.15),
                 trackShape: const _FullWidthTrack(),
                 thumbShape: RoundSliderThumbShape(
-                  enabledThumbRadius: _drag == null ? 4 : 7,
+                  enabledThumbRadius: _drag == null ? 5 : 7,
                   elevation: 0,
                   pressedElevation: 0,
                 ),
                 overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
               ),
               child: SizedBox(
-                height: 28,
-                child: Slider(
-                  value: at,
-                  max: max,
-                  semanticFormatterCallback: (v) => formatDuration(seconds(v)),
-                  onChangeStart: enabled
-                      ? (v) {
-                          _pendingTimer?.cancel();
-                          _pendingTimer = null;
-                          setState(() {
-                            _pendingSeek = null;
-                            _drag = v;
-                          });
-                        }
-                      : null,
-                  onChanged: enabled ? (v) => setState(() => _drag = v) : null,
-                  onChangeEnd: enabled
-                      ? (v) {
-                          Haptics.light();
-                          final target = span.start + seconds(v);
-                          _pendingTimer?.cancel();
-                          _pendingTimer =
-                              Timer(const Duration(milliseconds: 1200), () {
-                            if (mounted) setState(() => _pendingSeek = null);
-                          });
-                          setState(() {
-                            _drag = null;
-                            _pendingSeek = target;
-                          });
-                          widget.onSeek(target);
-                        }
-                      : null,
+                height: 48,
+                child: Semantics(
+                  label: '播放进度',
+                  child: Slider(
+                    value: at,
+                    max: max,
+                    semanticFormatterCallback: (v) =>
+                        formatDuration(seconds(v)),
+                    onChangeStart: enabled
+                        ? (v) {
+                            _pendingTimer?.cancel();
+                            _pendingTimer = null;
+                            setState(() {
+                              _pendingSeek = null;
+                              _drag = v;
+                            });
+                          }
+                        : null,
+                    onChanged:
+                        enabled ? (v) => setState(() => _drag = v) : null,
+                    onChangeEnd: enabled
+                        ? (v) {
+                            Haptics.light();
+                            final target = span.start + seconds(v);
+                            _pendingTimer?.cancel();
+                            _pendingTimer =
+                                Timer(const Duration(milliseconds: 1200), () {
+                              if (mounted) setState(() => _pendingSeek = null);
+                            });
+                            setState(() {
+                              _drag = null;
+                              _pendingSeek = target;
+                            });
+                            widget.onSeek(target);
+                          }
+                        : null,
+                  ),
                 ),
               ),
             ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            OverflowBar(
+              alignment: MainAxisAlignment.spaceBetween,
+              spacing: 8,
+              overflowSpacing: 4,
+              overflowAlignment: OverflowBarAlignment.end,
               children: [
                 Text(formatDuration(seconds(at)), style: _time),
                 Text(

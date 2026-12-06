@@ -65,8 +65,21 @@ Future<bool> deleteDownload(
       }),
     );
     if (confirmed != true) return false;
-    onConfirmedLocalDelete?.call();
-    await DatabaseService.removeDownloadedTrack(track);
+    try {
+      await DatabaseService.removeDownloadedTrack(track);
+    } catch (e) {
+      debugPrint('Remove downloaded audio failed: $e');
+      const message = '无法删除音频文件，请检查存储权限后重试';
+      if (context.mounted) {
+        showAppToast(context, message: message);
+      } else if (messenger != null && messenger.mounted) {
+        showAppSnackBar(messenger, message: message);
+      }
+      return false;
+    }
+    if (context.mounted && ModalRoute.of(context)?.isCurrent != false) {
+      onConfirmedLocalDelete?.call();
+    }
     var message = track.isLocal ? '已删除本地文件' : '已删除下载';
     if (removeFavorite && account != null) {
       try {

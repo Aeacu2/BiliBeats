@@ -207,6 +207,16 @@ void main({bool accountOnly = false}) {
         home: const AppShell(),
       ));
       await shot(tester, 'home_songs');
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1;
+      tester.view.padding = const FakeViewPadding();
+      tester.view.viewPadding = const FakeViewPadding();
+      await shot(tester, 'home_desktop');
+      tester.view.physicalSize = const Size(1170, 2532);
+      tester.view.devicePixelRatio = 3;
+      tester.view.padding = const FakeViewPadding(top: 141, bottom: 102);
+      tester.view.viewPadding = const FakeViewPadding(top: 141, bottom: 102);
+      await settle(tester);
       await tester.tap(find.byTooltip('排序'));
       await shot(tester, 'home_sort');
       await tester.tapAt(const Offset(195, 120));
@@ -272,6 +282,7 @@ void main({bool accountOnly = false}) {
       await settle(tester);
       await tester.tap(find.text('歌单'));
       await settle(tester);
+      await tester.ensureVisible(find.text('深夜循环'));
       await tester.tap(find.text('深夜循环'));
       await shot(tester, 'playlist');
       await tester.tap(find.descendant(
@@ -286,7 +297,12 @@ void main({bool accountOnly = false}) {
       await settle(tester);
       await tester.tap(find.text('歌手'));
       await settle(tester);
-      await tester.tap(find.text('周深').first);
+      final artist = find.descendant(
+        of: find.byType(SliverGrid),
+        matching: find.text('周深'),
+      );
+      await tester.ensureVisible(artist);
+      await tester.tap(artist);
       await shot(tester, 'artist');
       await tester.pageBack();
       await settle(tester);

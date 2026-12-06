@@ -59,9 +59,10 @@ void main() {
     WidgetTester tester,
     Widget home, {
     double width = 390,
+    double height = 844,
     double textScale = 1,
   }) async {
-    tester.view.physicalSize = Size(width * 3, 2532);
+    tester.view.physicalSize = Size(width * 3, height * 3);
     tester.view.devicePixelRatio = 3;
     tester.view.padding = const FakeViewPadding(top: 141, bottom: 102);
     addTearDown(tester.view.reset);
@@ -143,6 +144,30 @@ void main() {
   testWidgets('player controls fit a 320-point window', (tester) async {
     final handler = await boot(tester, const NowPlayingPage(), width: 320);
     expectCentredTargets(tester, atLeast: 9);
+    expect(tester.takeException(), isNull);
+    await finish(tester, handler);
+  });
+
+  testWidgets('short player with large text scrolls to playback controls',
+      (tester) async {
+    final handler = await boot(tester, const NowPlayingPage(),
+        width: 320, height: 460, textScale: 2);
+    expect(find.byTooltip('睡眠定时').hitTestable(), findsOneWidget);
+    final play = find.byTooltip('暂停');
+    await tester.ensureVisible(play);
+    await tester.pump();
+    expect(play.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await finish(tester, handler);
+  });
+
+  testWidgets('wide player keeps the cover and controls side by side',
+      (tester) async {
+    final handler = await boot(tester, const NowPlayingPage(), width: 960);
+    final cover = find.text('封面');
+    final play = find.byTooltip('暂停');
+    expect(tester.getCenter(cover).dx, lessThan(480));
+    expect(tester.getCenter(play).dx, greaterThan(480));
     expect(tester.takeException(), isNull);
     await finish(tester, handler);
   });

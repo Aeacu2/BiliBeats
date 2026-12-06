@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../screens/home_page.dart';
 import '../screens/search_view.dart';
 import '../screens/settings_sheet.dart';
 import '../services/background_protection.dart';
 import '../services/download_manager.dart';
+import '../services/import_download_queue.dart';
 import '../services/local_songs.dart';
 import '../theme/app_theme.dart';
 import '../theme/motion.dart';
@@ -16,19 +18,7 @@ import '../widgets/download_management_sheet.dart';
 import 'app_services.dart';
 import '../services/store_files.dart';
 
-/// The app's frame.
-///
-/// ```
-///   [ 搜索 …                    ]  ⚙      ← fixed; never moves
-///   ─────────────────────────────────
-///   your music, or search
-///   ─────────────────────────────────
-///   [ mini player ]
-/// ```
-///
-/// One page. The search bar is the way to everything that is not yet yours:
-/// focus it for recommendations, type to filter your library, submit to
-/// search Bilibili.
+/// Keeps the library, search, and docked playback in the same frame.
 class AppShell extends StatefulWidget {
   const AppShell({super.key});
 
@@ -63,6 +53,7 @@ class _AppShellState extends State<AppShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_handleSearchShortcut);
     _searchFocus.addListener(_syncSearchActive);
     _searchText.addListener(_onSearchTextChanged);
     _messagesSub = _services.handler.messages.listen(_showMessage);
@@ -78,6 +69,7 @@ class _AppShellState extends State<AppShell>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(_handleSearchShortcut);
     _messagesSub?.cancel();
     _downloadErrorsSub?.cancel();
     _saveFailuresSub?.cancel();
@@ -117,6 +109,28 @@ class _AppShellState extends State<AppShell>
   // Search
   // ---------------------------------------------------------------------------
 
+  bool _handleSearchShortcut(KeyEvent event) {
+    if (event is! KeyDownEvent || ModalRoute.of(context)?.isCurrent != true) {
+      return false;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    if (event.logicalKey == LogicalKeyboardKey.keyF &&
+        (keyboard.isMetaPressed || keyboard.isControlPressed) &&
+        !keyboard.isAltPressed &&
+        !keyboard.isShiftPressed) {
+      _searchFocus.requestFocus();
+      return true;
+    }
+    final composing = _searchText.value.composing;
+    if (_searchActive &&
+        event.logicalKey == LogicalKeyboardKey.escape &&
+        (!composing.isValid || composing.isCollapsed)) {
+      _exitSearch();
+      return true;
+    }
+    return false;
+  }
+
   void _onSearchTextChanged() {
     final text = _searchText.text;
     if (text == _query.value) return;
@@ -139,8 +153,13 @@ class _AppShellState extends State<AppShell>
 
   Future<void> _submitOnline(String text) async {
     final query = text.trim();
-    if (query.isEmpty) return;
-    if (_searchText.text != text) _searchText.text = text;
+    if (!_searchActive || query.isEmpty) return;
+    if (_searchText.text != query) {
+      _searchText.value = TextEditingValue(
+        text: query,
+        selection: TextSelection.collapsed(offset: query.length),
+      );
+    }
     _searchFocus.unfocus();
     await _services.onlineSearch.search(query);
   }
@@ -169,100 +188,121 @@ class _AppShellState extends State<AppShell>
       },
       child: Scaffold(
         backgroundColor: AppColors.background,
-        body: Column(
-          children: [
-            SafeArea(bottom: false, child: _searchBar()),
-            Expanded(
-              // Home stays alive under search, so leaving search returns
-              // to the same lens at the same scroll position.
-              child: AnimatedBuilder(
-                animation: _searchAnim,
-                builder: (context, _) {
-                  final settledOnSearch =
-                      _searchActive && _searchAnim.isCompleted;
-                  final searchVisible =
-                      _searchActive || !_searchAnim.isDismissed;
-                  return Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Offstage(
-                        offstage: settledOnSearch,
-                        child: TickerMode(
-                          enabled: !settledOnSearch,
-                          child: HomePage(
-                            key: const ValueKey('home'),
-                            onSearch: _searchFocus.requestFocus,
-                          ),
-                        ),
-                      ),
-                      if (searchVisible)
-                        IgnorePointer(
-                          ignoring: !_searchActive,
-                          child: FadeTransition(
-                            opacity: _searchCurve,
-                            child: ColoredBox(
-                              color: AppColors.background,
-                              child: SearchView(
-                                key: const ValueKey('search'),
-                                query: _query,
-                                onSearchOnline: _submitOnline,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  );
-                },
+        body: SafeArea(
+          bottom: false,
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints:
+                  const BoxConstraints(maxWidth: AppLayout.contentWidth),
+              child: Column(
+                children: [
+                  if (!keyboardOpen) const _ShellHeading(),
+                  _searchBar(),
+                  Expanded(
+                    key: const ValueKey('shell-content'),
+                    child: _content(),
+                  ),
+                  if (!keyboardOpen) const DockedPlayer(),
+                ],
               ),
             ),
-            if (!keyboardOpen) const DockedPlayer(),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _searchBar() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 6, 6),
-      child: Row(
-        children: [
-          Expanded(
-            child: Container(
-              // As tall as the clear button it holds.
-              height: 48,
-              decoration: BoxDecoration(
-                color: AppColors.fieldFill,
-                borderRadius: BorderRadius.circular(AppRadius.pill),
+  Widget _content() {
+    return AnimatedBuilder(
+      animation: _searchAnim,
+      builder: (context, home) {
+        final settledOnSearch = _searchActive && _searchAnim.isCompleted;
+        final searchVisible = _searchActive || !_searchAnim.isDismissed;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            // Keep the library mounted so its lens and scroll position survive.
+            Offstage(
+              offstage: settledOnSearch,
+              child: TickerMode(
+                enabled: !settledOnSearch,
+                child: ExcludeFocus(
+                  excluding: _searchActive,
+                  child: ExcludeSemantics(
+                    excluding: _searchActive,
+                    child: home!,
+                  ),
+                ),
               ),
-              child: Row(
-                children: [
-                  const SizedBox(width: 14),
-                  const Icon(Icons.search_rounded,
-                      color: AppColors.textMuted, size: 21),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _searchText,
-                      focusNode: _searchFocus,
-                      textInputAction: TextInputAction.search,
-                      autocorrect: false,
-                      style: AppTypography.body,
-                      onSubmitted: _submitOnline,
-                      decoration: InputDecoration(
-                        isDense: true,
-                        border: InputBorder.none,
-                        hintText: '搜索',
-                        hintStyle: AppTypography.body.copyWith(
-                          color: AppColors.textFaint,
+            ),
+            if (searchVisible)
+              IgnorePointer(
+                ignoring: !_searchActive,
+                child: ExcludeFocus(
+                  excluding: !_searchActive,
+                  child: ExcludeSemantics(
+                    excluding: !_searchActive,
+                    child: FadeTransition(
+                      opacity: _searchCurve,
+                      child: ColoredBox(
+                        color: AppColors.background,
+                        child: SearchView(
+                          query: _query,
+                          onSearchOnline: _submitOnline,
                         ),
                       ),
                     ),
                   ),
-                  ValueListenableBuilder<String>(
-                    valueListenable: _query,
-                    builder: (context, query, _) => query.isEmpty
-                        ? const SizedBox(width: 12)
+                ),
+              ),
+          ],
+        );
+      },
+      child: HomePage(onSearch: _searchFocus.requestFocus),
+    );
+  }
+
+  Widget _searchBar() {
+    return Padding(
+      key: const ValueKey('search-bar'),
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: ValueListenableBuilder<String>(
+              valueListenable: _query,
+              builder: (context, query, _) {
+                final border = OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  borderSide: const BorderSide(color: AppColors.hairline),
+                );
+                return TextField(
+                  controller: _searchText,
+                  focusNode: _searchFocus,
+                  textInputAction: TextInputAction.search,
+                  autocorrect: false,
+                  style: AppTypography.body,
+                  onSubmitted: _submitOnline,
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: AppColors.fieldFill,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 13),
+                    enabledBorder: border,
+                    focusedBorder: border.copyWith(
+                      borderSide: const BorderSide(color: AppColors.indigo),
+                    ),
+                    hintText: '搜索歌曲、歌手、BV 号或链接',
+                    hintMaxLines: 1,
+                    hintStyle: AppTypography.body.copyWith(
+                      color: AppColors.textFaint,
+                    ),
+                    prefixIcon: const Icon(Icons.search_rounded,
+                        color: AppColors.indigo, size: 22),
+                    suffixIcon: query.isEmpty
+                        ? null
                         : IconButton(
                             tooltip: '清除',
                             onPressed: () {
@@ -273,34 +313,56 @@ class _AppShellState extends State<AppShell>
                                 color: AppColors.textFaint, size: 18),
                           ),
                   ),
-                ],
-              ),
+                );
+              },
             ),
           ),
-          AnimatedSwitcher(
-            duration: AppMotion.durationOf(context, AppMotion.fast),
-            switchInCurve: AppMotion.standard,
-            switchOutCurve: AppMotion.standardReverse,
-            child: _searchActive
-                ? TextButton(
-                    key: const ValueKey('cancel'),
-                    onPressed: _exitSearch,
-                    child: const Text('取消',
-                        style: TextStyle(color: AppColors.textPrimary)),
-                  )
-                : Row(
-                    key: const ValueKey('actions'),
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const _DownloadsButton(),
-                      IconButton(
-                        tooltip: '设置',
-                        onPressed: () => SettingsSheet.show(context),
-                        icon: const Icon(Icons.settings_outlined,
-                            color: AppColors.textMuted, size: 23),
-                      ),
-                    ],
-                  ),
+          if (_searchActive) ...[
+            const SizedBox(width: 4),
+            TextButton(onPressed: _exitSearch, child: const Text('取消')),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ShellHeading extends StatelessWidget {
+  const _ShellHeading();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 12, 4),
+      child: Row(
+        children: [
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: AppColors.indigoSurface,
+              borderRadius: BorderRadius.circular(AppRadius.sm),
+            ),
+            child: const Icon(Icons.graphic_eq_rounded,
+                color: AppColors.indigo, size: 22),
+          ),
+          const SizedBox(width: 10),
+          const Expanded(
+            child: Text(
+              'BiliBeats',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.titleLarge,
+            ),
+          ),
+          const _DownloadsButton(),
+          IconButton(
+            tooltip: '设置',
+            onPressed: () {
+              FocusManager.instance.primaryFocus?.unfocus();
+              SettingsSheet.show(context);
+            },
+            icon: const Icon(Icons.settings_outlined, size: 23),
           ),
         ],
       ),
@@ -308,8 +370,6 @@ class _AppShellState extends State<AppShell>
   }
 }
 
-/// Appears only while something is downloading or has failed: a ring with
-/// the number in flight, or a warning to tap.
 class _DownloadsButton extends StatelessWidget {
   const _DownloadsButton();
 
@@ -317,38 +377,32 @@ class _DownloadsButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final library = AppServices.instance.library;
     return ListenableBuilder(
-      listenable: library,
+      listenable: Listenable.merge([library, ImportDownloadQueue.status]),
       builder: (context, _) {
         final active = library.activeDownloads.length;
-        final failed = library.failedDownloadCount;
-        if (active == 0 && failed == 0) return const SizedBox(width: 4);
-        return IconButton(
-          tooltip: '下载',
-          onPressed: () => DownloadManagementSheet.show(context),
-          icon: active > 0
-              ? SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      const SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      Text(
-                        '$active',
-                        style: AppTypography.caption.copyWith(
-                          fontSize: 11,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              : const Icon(Icons.error_outline_rounded,
-                  color: AppColors.danger, size: 23),
+        final queue = ImportDownloadQueue.status.value;
+        final failed = library.failedDownloadCount > 0 || queue.failed > 0;
+        final status = [
+          if (active > 0) '$active 首下载中',
+          if (queue.pending > queue.failed)
+            queue.paused ? '导入已暂停' : '有待处理的导入任务',
+          if (failed) '有失败的下载',
+        ];
+        return Semantics(
+          value: status.isEmpty ? null : status.join('，'),
+          child: IconButton(
+            tooltip: '下载',
+            onPressed: () {
+              FocusManager.instance.primaryFocus?.unfocus();
+              DownloadManagementSheet.show(context);
+            },
+            icon: Badge(
+              isLabelVisible: status.isNotEmpty,
+              backgroundColor: failed ? AppColors.accentSoft : AppColors.indigo,
+              offset: const Offset(2, -1),
+              child: const Icon(Icons.download_for_offline_outlined, size: 24),
+            ),
+          ),
         );
       },
     );

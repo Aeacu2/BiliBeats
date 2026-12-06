@@ -12,6 +12,34 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'audio_test_harness.dart';
 
+final class _BlockedDelete extends IOOverrides {
+  final String audioPath;
+
+  _BlockedDelete(this.audioPath);
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    return path == audioPath ? _ReadOnlyAudio(file) : file;
+  }
+}
+
+class _ReadOnlyAudio implements File {
+  final File file;
+
+  _ReadOnlyAudio(this.file);
+
+  @override
+  Future<bool> exists() => file.exists();
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async =>
+      throw FileSystemException('Access denied', file.path);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// Download management verification (M5 §4, M2 §6.3): failed tracking,
 /// retry/dismiss, live active state, and download-only removal that
 /// preserves collection membership.
@@ -111,6 +139,29 @@ void main() {
     final reloaded = playlists.firstWhere((p) => p.id == playlist.id);
     expect(reloaded.tracks.any((e) => e.id == track.id), isTrue);
     expect(await DatabaseService.isFavorite(track.id), isTrue);
+  });
+
+  test('failed deletion keeps the audio ready and the library entry', () async {
+    const name = 'dm-delete-blocked';
+    server.serveInstant(name);
+    final track = t(name);
+    final path = await AudioDownloadService.ensureDownloaded(track);
+
+    await expectLater(
+      IOOverrides.runWithIOOverrides(
+        () => DatabaseService.removeDownloadedTrack(track),
+        _BlockedDelete(path),
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+
+    AudioDownloadService.invalidateMemo(track.id);
+    expect(await AudioDownloadService.isDownloaded(track), isTrue);
+    expect(await DatabaseService.downloadedTrack(track.id), track);
+
+    await DatabaseService.removeDownloadedTrack(track);
+    expect(await AudioDownloadService.isDownloaded(track), isFalse);
+    expect(await DatabaseService.downloadedTrack(track.id), isNull);
   });
 
   test('removing audio cancels an upgrade in flight', () async {

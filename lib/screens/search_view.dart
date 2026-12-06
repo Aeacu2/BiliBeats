@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app/app_services.dart';
 import '../app/playback_actions.dart';
@@ -10,19 +11,13 @@ import '../services/local_search.dart';
 import '../state/online_search_controller.dart';
 import '../state/recommendations_controller.dart';
 import '../theme/app_theme.dart';
-import '../widgets/empty_state.dart';
+import '../utils/snack.dart';
+import '../widgets/sheet.dart';
 import '../widgets/shimmer.dart';
 import '../widgets/song_tile.dart';
 
-/// What the search bar shows once it has focus.
-///
-/// * Nothing typed: recent searches, then recommendations to download.
-/// * Typing: matches from your own library, instantly, with one row that
-///   takes the query to Bilibili.
-/// * Submitted: Bilibili's results, under any library matches.
-///
-/// Bilibili is only queried on submit (the search key, or that row), so
-/// typing never fires network requests.
+/// Typing searches the downloaded library. Submitting searches Bilibili and
+/// keeps local matches available above the online results.
 class SearchView extends StatefulWidget {
   final ValueListenable<String> query;
   final ValueChanged<String> onSearchOnline;
@@ -39,27 +34,61 @@ class SearchView extends StatefulWidget {
 
 class _SearchViewState extends State<SearchView> {
   final AppServices _services = AppServices.instance;
+  late Listenable _changes;
 
   OnlineSearchController get _online => _services.onlineSearch;
   RecommendationsController get _recs => _services.recommendations;
 
-  /// With Bilibili results on screen the library section stays short unless
-  /// asked for in full.
   bool _localExpanded = false;
+  bool _historyExpanded = false;
   String _lastQuery = '';
-
-  /// Library matches are recomputed only when the query or library changes.
-  List<Track> _localCache = const [];
   String? _localCacheQuery;
+  List<Track> _localCache = const [];
   List<Track>? _localCacheSource;
   bool _paginationScheduled = false;
 
-  static const int _collapsedLocal = 3;
+  static const int _localPreview = 3;
+  static const int _historyPreview = 6;
 
   @override
   void initState() {
     super.initState();
-    _recs.ensureLoaded();
+    _listen();
+    _lastQuery = widget.query.value.trim();
+    if (_lastQuery.isEmpty) _recs.ensureLoaded();
+  }
+
+  @override
+  void didUpdateWidget(covariant SearchView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.query == widget.query) return;
+    oldWidget.query.removeListener(_onQueryChanged);
+    _listen();
+    _onQueryChanged();
+  }
+
+  @override
+  void dispose() {
+    widget.query.removeListener(_onQueryChanged);
+    super.dispose();
+  }
+
+  void _listen() {
+    widget.query.addListener(_onQueryChanged);
+    _changes = Listenable.merge([
+      widget.query,
+      _services.library,
+      _online,
+      _recs,
+    ]);
+  }
+
+  void _onQueryChanged() {
+    final query = widget.query.value.trim();
+    if (query == _lastQuery) return;
+    _lastQuery = query;
+    _localExpanded = false;
+    if (query.isEmpty) _recs.ensureLoaded();
   }
 
   List<Track> _localMatches(String query) {
@@ -72,6 +101,37 @@ class _SearchViewState extends State<SearchView> {
     return _localCache;
   }
 
+  Future<void> _pasteAndSearch() async {
+    final before = widget.query.value;
+    String? pasted;
+    try {
+      pasted = (await Clipboard.getData(Clipboard.kTextPlain))
+          ?.text
+          ?.replaceAll(RegExp(r'[\r\n]+'), ' ')
+          .trim();
+    } on PlatformException {
+      if (mounted) showAppToast(context, message: '无法读取剪贴板');
+      return;
+    }
+    if (!mounted || before != widget.query.value) return;
+    if (pasted == null || pasted.isEmpty) {
+      showAppToast(context, message: '剪贴板里没有可搜索的文字');
+      return;
+    }
+    widget.onSearchOnline(pasted);
+  }
+
+  Future<void> _clearHistory() async {
+    final confirmed = await confirmAction(
+      context,
+      title: '清除搜索记录？',
+      confirm: '清除',
+    );
+    if (!mounted || !confirmed) return;
+    setState(() => _historyExpanded = false);
+    await _online.clearHistory();
+  }
+
   bool _onScroll(ScrollNotification notification) {
     final metrics = notification.metrics;
     if (_paginationScheduled ||
@@ -82,16 +142,21 @@ class _SearchViewState extends State<SearchView> {
       return false;
     }
 
-    // Scroll notifications can be dispatched during layout. Controller
-    // notifications must wait until the widget tree can rebuild again.
+    // A scroll notification can arrive during layout. Let controller
+    // notifications run after layout, and keep failed pages on manual retry.
     final query = widget.query.value.trim();
     _paginationScheduled = true;
     scheduleMicrotask(() {
       _paginationScheduled = false;
       if (!mounted || query != widget.query.value.trim()) return;
-      if (query.isEmpty && _recs.tracks.isNotEmpty) {
+      if (query.isEmpty &&
+          _recs.tracks.isNotEmpty &&
+          !_recs.failed &&
+          !_recs.loadMoreFailed) {
         unawaited(_recs.loadMore());
-      } else if (_online.query == query && _online.results.isNotEmpty) {
+      } else if (_online.query == query &&
+          _online.results.isNotEmpty &&
+          !_online.loadMoreFailed) {
         unawaited(_online.loadMore());
       }
     });
@@ -101,22 +166,16 @@ class _SearchViewState extends State<SearchView> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        widget.query,
-        _services.library,
-        _online,
-        _recs,
-      ]),
+      listenable: _changes,
       builder: (context, _) {
         final query = widget.query.value.trim();
-        if (query != _lastQuery) {
-          _lastQuery = query;
-          _localExpanded = false;
-        }
-
         return NotificationListener<ScrollNotification>(
           onNotification: _onScroll,
           child: CustomScrollView(
+            // A new query always starts at the top, even when the previous
+            // one was scrolled far into its results.
+            key: ValueKey(query),
+            primary: false,
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             slivers: [
               if (query.isEmpty) ..._idle() else ..._results(query),
@@ -128,42 +187,55 @@ class _SearchViewState extends State<SearchView> {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // Nothing typed: history and recommendations
-  // ---------------------------------------------------------------------------
-
   List<Widget> _idle() {
     final history = _online.history;
     return [
-      if (history.isNotEmpty)
+      _inset(_SearchIntro(onPaste: _pasteAndSearch)),
+      if (history.isNotEmpty) ...[
         SliverToBoxAdapter(
-          child: SizedBox(
-            // The chips are 48 pt touch targets; a shorter row clipped them.
-            height: 48,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              scrollDirection: Axis.horizontal,
-              itemCount: history.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, index) => Center(
-                child: _Chip(
-                  label: history[index],
-                  onTap: () => widget.onSearchOnline(history[index]),
-                ),
-              ),
+          child: _SectionHeader(
+            icon: Icons.history_rounded,
+            title: '最近搜索',
+            action: TextButton(
+              onPressed: _clearHistory,
+              child: const Text('清除记录'),
             ),
           ),
         ),
-      SliverToBoxAdapter(
-        child: _Label(
-          '为你推荐',
-          trailing: IconButton(
-            tooltip: '换一批',
-            onPressed:
-                _recs.loading ? null : () => _recs.refresh(another: true),
-            icon: const Icon(Icons.refresh_rounded,
-                color: AppColors.textMuted, size: 20),
+        _inset(
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final query in history
+                  .take(_historyExpanded ? history.length : _historyPreview))
+                _HistoryChip(
+                  label: query,
+                  onTap: () => widget.onSearchOnline(query),
+                ),
+              if (history.length > _historyPreview)
+                TextButton(
+                  onPressed: () => setState(
+                    () => _historyExpanded = !_historyExpanded,
+                  ),
+                  child: Text(_historyExpanded ? '收起' : '更多记录'),
+                ),
+            ],
           ),
+          top: 0,
+        ),
+      ],
+      SliverToBoxAdapter(
+        child: _SectionHeader(
+          icon: Icons.auto_awesome_outlined,
+          title: '为你推荐',
+          subtitle: _recs.loading && _recs.tracks.isNotEmpty ? '正在更新…' : null,
+          action: _recs.tracks.isEmpty || _recs.failed
+              ? null
+              : TextButton(
+                  onPressed:
+                      _recs.loading ? null : () => _recs.refresh(another: true),
+                  child: const Text('换一批'),
+                ),
         ),
       ),
       ..._recommendations(),
@@ -171,115 +243,155 @@ class _SearchViewState extends State<SearchView> {
   }
 
   List<Widget> _recommendations() {
-    if ((!_recs.loaded && !_recs.failed) ||
-        (_recs.loading && _recs.tracks.isEmpty)) {
-      return const [_Skeletons()];
-    }
     if (_recs.tracks.isEmpty) {
+      if (!_recs.loaded && !_recs.failed) {
+        return const [_LoadingResults('正在加载推荐…')];
+      }
+      if (_recs.failed) {
+        return [
+          _inset(
+            _SearchStatus(
+              icon: Icons.cloud_off_rounded,
+              title: '推荐加载失败',
+              detail: '稍后重试可重新获取推荐。',
+              action: _retry(_recs.refresh),
+            ),
+            top: 0,
+          ),
+        ];
+      }
       return [
-        SliverToBoxAdapter(
-          child: _recs.failed
-              ? EmptyState(
-                  icon: Icons.cloud_off_rounded,
-                  title: '推荐加载失败',
-                  action: _retry(_recs.refresh),
-                )
-              : const EmptyState(
-                  icon: Icons.auto_awesome_outlined,
-                  title: '听几首歌之后，这里会有推荐',
-                ),
+        _inset(
+          const _SearchStatus(
+            icon: Icons.headphones_rounded,
+            title: '听几首歌后，这里会出现推荐',
+            detail: '播放记录、收藏和搜索可以帮助你发现更多音乐。',
+          ),
+          top: 0,
         ),
       ];
     }
     return [
+      if (_recs.failed)
+        _inset(
+          _SearchStatus(
+            icon: Icons.cloud_off_rounded,
+            title: '换一批失败',
+            detail: '你仍可浏览当前推荐。',
+            action: _retry(() => _recs.refresh(another: true)),
+          ),
+          top: 0,
+        ),
       _songs(_recs.tracks),
-      if (_recs.loadingMore)
-        const SliverToBoxAdapter(child: _Spinner())
-      else if (!_recs.reachedEnd && !_recs.loading)
-        _pageAction(_recs.loadMoreFailed, () => _recs.loadMore(force: true)),
+      if (!_recs.failed && !_recs.loading && !_recs.reachedEnd)
+        _pagination(
+          loading: _recs.loadingMore,
+          failed: _recs.loadMoreFailed,
+          onPressed: () => _recs.loadMore(force: true),
+        ),
     ];
   }
-
-  // ---------------------------------------------------------------------------
-  // A query: library first, then Bilibili
-  // ---------------------------------------------------------------------------
 
   List<Widget> _results(String query) {
     final matches = _localMatches(query);
     final submitted = _online.query == query;
-    final collapsed =
-        submitted && !_localExpanded && matches.length > _collapsedLocal;
-    final visible = collapsed ? matches.sublist(0, _collapsedLocal) : matches;
-    final library = _services.library.downloaded;
-
+    final canCollapse = submitted && matches.length > _localPreview;
+    final visible = canCollapse && !_localExpanded
+        ? matches.take(_localPreview).toList()
+        : matches;
     return [
-      if (matches.isNotEmpty) ...[
-        const SliverToBoxAdapter(child: _Label('我的音乐')),
-        _songs(visible, queue: library),
-        if (collapsed)
-          SliverToBoxAdapter(
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: Padding(
-                padding: const EdgeInsets.only(left: 10),
-                child: TextButton(
-                  onPressed: () => setState(() => _localExpanded = true),
-                  child: Text('全部 ${matches.length} 首'),
-                ),
-              ),
-            ),
-          ),
-      ],
       if (!submitted)
-        SliverToBoxAdapter(
-          child: _SearchPrompt(
+        _inset(
+          _SearchPrompt(
             query: query,
             onTap: () => widget.onSearchOnline(query),
           ),
-        )
-      else ...[
-        const SliverToBoxAdapter(child: _Label('哔哩哔哩')),
+        ),
+      if (matches.isNotEmpty) ...[
+        SliverToBoxAdapter(
+          child: _SectionHeader(
+            icon: Icons.library_music_outlined,
+            title: '我的音乐',
+            subtitle: '${matches.length} 首匹配',
+            action: canCollapse
+                ? TextButton(
+                    onPressed: () =>
+                        setState(() => _localExpanded = !_localExpanded),
+                    child: Text(
+                      _localExpanded ? '收起' : '全部 ${matches.length} 首',
+                    ),
+                  )
+                : null,
+          ),
+        ),
+        _songs(visible, queue: _services.library.downloaded),
+      ] else if (!submitted)
+        _inset(
+          const _SearchStatus(
+            icon: Icons.library_music_outlined,
+            title: '设备上没有匹配的歌曲',
+            detail: '可继续在哔哩哔哩搜索。',
+            announce: false,
+          ),
+        ),
+      if (submitted) ...[
+        SliverToBoxAdapter(
+          child: _SectionHeader(
+            icon: Icons.travel_explore_rounded,
+            title: '哔哩哔哩',
+            subtitle: _online.results.isEmpty
+                ? null
+                : '已找到 ${_online.results.length} 个结果',
+            announce: true,
+          ),
+        ),
         ..._onlineResults(),
       ],
     ];
   }
 
   List<Widget> _onlineResults() {
-    if (_online.loading) return const [_Skeletons()];
+    if (_online.loading) return const [_LoadingResults('正在搜索哔哩哔哩…')];
     if (_online.failed) {
       return [
-        SliverToBoxAdapter(
-          child: EmptyState(
+        _inset(
+          _SearchStatus(
             icon: Icons.cloud_off_rounded,
             title: '无法连接哔哩哔哩',
+            detail: '请检查网络连接后重试。',
             action: _retry(_online.retry),
           ),
+          top: 0,
         ),
       ];
     }
     if (_online.results.isEmpty) {
-      return const [
-        SliverToBoxAdapter(
-          child: EmptyState(
+      return [
+        _inset(
+          _SearchStatus(
             icon: Icons.search_off_rounded,
-            title: '没有找到，换个关键词或粘贴 BV 号试试',
+            title: '没有找到匹配结果',
+            detail: '试试更短的关键词，或直接粘贴视频链接或 BV 号。',
+            action: _PasteButton(onPressed: _pasteAndSearch),
           ),
+          top: 0,
         ),
       ];
     }
     return [
       _songs(_online.results),
-      if (_online.loadingMore)
-        const SliverToBoxAdapter(child: _Spinner())
-      else if (!_online.reachedEnd)
-        _pageAction(
-            _online.loadMoreFailed, () => _online.loadMore(force: true)),
+      if (!_online.reachedEnd)
+        _pagination(
+          loading: _online.loadingMore,
+          failed: _online.loadMoreFailed,
+          onPressed: () => _online.loadMore(force: true),
+        ),
     ];
   }
 
   Widget _songs(List<Track> tracks, {List<Track>? queue}) {
     return SliverPadding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
+      padding: const EdgeInsets.fromLTRB(16, 0, 12, 0),
       sliver: SliverFixedExtentList.builder(
         itemExtent: SongTile.extentOf(context),
         itemCount: tracks.length,
@@ -295,38 +407,138 @@ class _SearchViewState extends State<SearchView> {
     );
   }
 
-  Widget _retry(VoidCallback onPressed) => TextButton(
+  Widget _retry(VoidCallback onPressed) => OutlinedButton.icon(
         onPressed: onPressed,
-        child: const Text('重试', style: TextStyle(color: AppColors.accent)),
+        icon: const Icon(Icons.refresh_rounded),
+        label: const Text('重试'),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: AppColors.textPrimary,
+          side: const BorderSide(color: AppColors.hairlineStrong),
+        ),
       );
 
-  Widget _pageAction(bool failed, VoidCallback loadMore) => SliverToBoxAdapter(
-        child: Center(
-          child: failed
-              ? _retry(loadMore)
-              : TextButton(onPressed: loadMore, child: const Text('加载更多')),
+  Widget _pagination({
+    required bool loading,
+    required bool failed,
+    required VoidCallback onPressed,
+  }) {
+    return _inset(
+      Align(
+        child: loading
+            ? const _LoadingLabel('正在加载更多…')
+            : failed
+                ? _SearchStatus(
+                    icon: Icons.cloud_off_rounded,
+                    title: '更多结果加载失败',
+                    action: _retry(onPressed),
+                  )
+                : TextButton.icon(
+                    onPressed: onPressed,
+                    icon: const Icon(Icons.expand_more_rounded),
+                    label: const Text('加载更多'),
+                  ),
+      ),
+      top: 8,
+    );
+  }
+
+  Widget _inset(Widget child, {double top = 12}) => SliverToBoxAdapter(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(20, top, 20, 0),
+          child: child,
         ),
       );
 }
 
-class _Label extends StatelessWidget {
-  final String text;
-  final Widget? trailing;
+class _SearchIntro extends StatelessWidget {
+  final VoidCallback onPaste;
 
-  const _Label(this.text, {this.trailing});
+  const _SearchIntro({required this.onPaste});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [AppColors.indigoSurface, AppColors.backgroundElevated],
+        ),
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(color: AppColors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            header: true,
+            child: const Text('搜索音乐', style: AppTypography.titleLarge),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '输入歌名、歌手、BV 号或哔哩哔哩链接。',
+            style: AppTypography.bodyMedium,
+          ),
+          const SizedBox(height: 10),
+          _PasteButton(onPressed: onPaste),
+        ],
+      ),
+    );
+  }
+}
+
+class _SectionHeader extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final Widget? action;
+  final bool announce;
+
+  const _SectionHeader({
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    this.action,
+    this.announce = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 6, 6, 0),
-      child: SizedBox(
-        // Room for a 48 pt button on the right.
-        height: 48,
+      padding: const EdgeInsets.fromLTRB(20, 14, 16, 4),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
         child: Row(
           children: [
-            Text(text, style: AppTypography.section),
-            const Spacer(),
-            if (trailing != null) trailing!,
+            Icon(icon, color: AppColors.indigo, size: 21),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Semantics(
+                    header: true,
+                    child: Text(title, style: AppTypography.section),
+                  ),
+                  if (subtitle != null)
+                    Semantics(
+                      liveRegion: announce,
+                      child: Text(subtitle!, style: AppTypography.caption),
+                    ),
+                ],
+              ),
+            ),
+            if (action != null) ...[
+              const SizedBox(width: 4),
+              Flexible(
+                child: Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: action!,
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -334,43 +546,55 @@ class _Label extends StatelessWidget {
   }
 }
 
-class _Chip extends StatelessWidget {
+class _HistoryChip extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
 
-  const _Chip({required this.label, required this.onTap});
+  const _HistoryChip({required this.label, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: AppColors.fieldFill,
+    return ActionChip(
+      avatar: const Icon(
+        Icons.history_rounded,
+        color: AppColors.textMuted,
+        size: 17,
+      ),
+      label: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 220),
+        child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+      labelStyle: AppTypography.bodyMedium.copyWith(
+        color: AppColors.textPrimary,
+      ),
+      backgroundColor: AppColors.surfaceRaised,
+      side: const BorderSide(color: AppColors.hairline),
       shape: const StadiumBorder(),
-      child: InkWell(
-        customBorder: const StadiumBorder(),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          child: ConstrainedBox(
-            // Tall enough to tap.
-            constraints: const BoxConstraints(maxWidth: 200, minHeight: 48),
-            child: Align(
-              widthFactor: 1,
-              heightFactor: 1,
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppTypography.bodyMedium,
-              ),
-            ),
-          ),
-        ),
+      materialTapTargetSize: MaterialTapTargetSize.padded,
+      onPressed: onTap,
+    );
+  }
+}
+
+class _PasteButton extends StatelessWidget {
+  final VoidCallback onPressed;
+
+  const _PasteButton({required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    return OutlinedButton.icon(
+      onPressed: onPressed,
+      icon: const Icon(Icons.content_paste_rounded, size: 18),
+      label: const Text('粘贴并搜索'),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: AppColors.textPrimary,
+        side: const BorderSide(color: AppColors.hairlineStrong),
       ),
     );
   }
 }
 
-/// The row that takes what was typed to Bilibili.
 class _SearchPrompt extends StatelessWidget {
   final String query;
   final VoidCallback onTap;
@@ -379,54 +603,46 @@ class _SearchPrompt extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      side: const BorderSide(color: AppColors.hairlineStrong),
+    );
+    return Semantics(
+      button: true,
       child: Material(
-        type: MaterialType.transparency,
-        borderRadius: BorderRadius.circular(AppRadius.md),
+        color: AppColors.indigoSurface,
+        shape: shape,
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          borderRadius: BorderRadius.circular(AppRadius.md),
+          customBorder: shape,
           onTap: onTap,
-          child: SizedBox(
-            height: SongTile.extentOf(context),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
             child: Row(
               children: [
-                const SizedBox(width: 4),
-                Container(
-                  width: SongTile.artSize,
-                  height: SongTile.artSize,
-                  decoration: BoxDecoration(
-                    color: AppColors.fieldFill,
-                    borderRadius: BorderRadius.circular(AppRadius.sm - 2),
-                  ),
-                  child: const Icon(Icons.search_rounded,
-                      color: AppColors.accent, size: 22),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Text.rich(
-                    TextSpan(
-                      text: '在哔哩哔哩搜索 ',
-                      style: AppTypography.body
-                          .copyWith(color: AppColors.textSecondary),
-                      children: [
-                        TextSpan(
-                          text: query,
-                          style: const TextStyle(
-                            color: AppColors.textPrimary,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const Icon(Icons.north_east_rounded,
-                    color: AppColors.textFaint, size: 18),
+                const _SearchIcon(Icons.travel_explore_rounded),
                 const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('在哔哩哔哩搜索', style: AppTypography.headline),
+                      const SizedBox(height: 3),
+                      Text(
+                        query,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.bodyMedium,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                const Icon(
+                  Icons.arrow_forward_rounded,
+                  color: AppColors.accentSoft,
+                  size: 22,
+                ),
               ],
             ),
           ),
@@ -436,20 +652,107 @@ class _SearchPrompt extends StatelessWidget {
   }
 }
 
-class _Skeletons extends StatelessWidget {
-  const _Skeletons();
+class _SearchIcon extends StatelessWidget {
+  final IconData icon;
+
+  const _SearchIcon(this.icon);
 
   @override
   Widget build(BuildContext context) {
-    return const SliverPadding(
-      padding: EdgeInsets.symmetric(horizontal: 20),
+    return Container(
+      width: 42,
+      height: 42,
+      decoration: BoxDecoration(
+        color: AppColors.white06,
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+      ),
+      child: Icon(icon, size: 23, color: AppColors.indigo),
+    );
+  }
+}
+
+class _SearchStatus extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String? detail;
+  final Widget? action;
+  final bool announce;
+
+  const _SearchStatus({
+    required this.icon,
+    required this.title,
+    this.detail,
+    this.action,
+    this.announce = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.backgroundElevated,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        border: Border.all(color: AppColors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            liveRegion: announce,
+            child: Row(
+              children: [
+                _SearchIcon(icon),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: AppTypography.headline),
+                      if (detail != null) ...[
+                        const SizedBox(height: 3),
+                        Text(detail!, style: AppTypography.bodyMedium),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (action != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: action!,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LoadingResults extends StatelessWidget {
+  final String label;
+
+  const _LoadingResults(this.label);
+
+  @override
+  Widget build(BuildContext context) {
+    return SliverPadding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
       sliver: SliverToBoxAdapter(
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SkeletonTrackTile(),
-            SkeletonTrackTile(),
-            SkeletonTrackTile(),
-            SkeletonTrackTile(),
+            _LoadingLabel(label),
+            const ExcludeSemantics(
+              child: Column(
+                children: [
+                  SkeletonTrackTile(),
+                  SkeletonTrackTile(),
+                  SkeletonTrackTile(),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -457,18 +760,29 @@ class _Skeletons extends StatelessWidget {
   }
 }
 
-class _Spinner extends StatelessWidget {
-  const _Spinner();
+class _LoadingLabel extends StatelessWidget {
+  final String label;
+
+  const _LoadingLabel(this.label);
 
   @override
   Widget build(BuildContext context) {
-    return const Padding(
-      padding: EdgeInsets.symmetric(vertical: 20),
-      child: Center(
-        child: SizedBox(
-          width: 20,
-          height: 20,
-          child: CircularProgressIndicator(strokeWidth: 2),
+    return Semantics(
+      liveRegion: true,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ExcludeSemantics(
+              child: SizedBox.square(
+                dimension: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Flexible(child: Text(label, style: AppTypography.bodyMedium)),
+          ],
         ),
       ),
     );

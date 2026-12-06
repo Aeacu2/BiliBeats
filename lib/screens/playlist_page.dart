@@ -106,57 +106,63 @@ class _PlaylistPageState extends State<PlaylistPage> {
           },
           child: Scaffold(
             backgroundColor: AppColors.background,
-            body: Column(
-              children: [
-                Expanded(
-                  child: CustomScrollView(
-                    slivers: [
-                      _appBar(playlist, tracks),
-                      SliverToBoxAdapter(
-                        child: CollectionHeader(
-                          title: playlist.name,
-                          coverUrl: cover != null && cover.isNotEmpty
-                              ? cover
-                              : (tracks.isNotEmpty
-                                  ? tracks.first.coverUrl
-                                  : ''),
-                          placeholder: _isFavorites
-                              ? Icons.favorite_rounded
-                              : Icons.queue_music_rounded,
-                          placeholderColor: _isFavorites
-                              ? AppColors.accent
-                              : AppColors.textMuted,
-                          playable: playable,
-                          count: tracks.length,
-                          showActions: !_editing,
-                        ),
-                      ),
-                      if (tracks.isEmpty)
-                        SliverToBoxAdapter(
-                          child: EmptyState(
-                            icon: Icons.library_music_outlined,
-                            title: '还没有歌曲',
-                            action: _isFavorites
-                                ? null
-                                : TextButton(
-                                    onPressed: () => _addSongs(playlist),
-                                    child: const Text('添加歌曲',
-                                        style:
-                                            TextStyle(color: AppColors.accent)),
-                                  ),
+            body: Center(
+              child: ConstrainedBox(
+                constraints:
+                    const BoxConstraints(maxWidth: AppLayout.contentWidth),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: CustomScrollView(
+                        slivers: [
+                          _appBar(playlist, tracks),
+                          SliverToBoxAdapter(
+                            child: CollectionHeader(
+                              title: playlist.name,
+                              coverUrl: cover != null && cover.isNotEmpty
+                                  ? cover
+                                  : (tracks.isNotEmpty
+                                      ? tracks.first.coverUrl
+                                      : ''),
+                              placeholder: _isFavorites
+                                  ? Icons.favorite_rounded
+                                  : Icons.queue_music_rounded,
+                              placeholderColor: _isFavorites
+                                  ? AppColors.accent
+                                  : AppColors.textMuted,
+                              playable: playable,
+                              count: tracks.length,
+                              showActions: !_editing,
+                            ),
                           ),
-                        )
-                      else
-                        _list(playlist, tracks, playable),
-                      const SliverToBoxAdapter(child: SizedBox(height: 24)),
-                    ],
-                  ),
+                          if (tracks.isEmpty)
+                            SliverToBoxAdapter(
+                              child: EmptyState(
+                                icon: Icons.library_music_outlined,
+                                title: '还没有歌曲',
+                                action: _isFavorites
+                                    ? null
+                                    : TextButton(
+                                        onPressed: () => _addSongs(playlist),
+                                        child: const Text('添加歌曲',
+                                            style: TextStyle(
+                                                color: AppColors.accent)),
+                                      ),
+                              ),
+                            )
+                          else
+                            _list(playlist, tracks, playable),
+                          const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                        ],
+                      ),
+                    ),
+                    if (_editing)
+                      _editBar(playlist, tracks)
+                    else
+                      const DockedPlayer(),
+                  ],
                 ),
-                if (_editing)
-                  _editBar(playlist, tracks)
-                else
-                  const DockedPlayer(),
-              ],
+              ),
             ),
           ),
         );
@@ -193,7 +199,13 @@ class _PlaylistPageState extends State<PlaylistPage> {
                 style: TextStyle(
                     color: AppColors.accent, fontWeight: FontWeight.w600)),
           )
-        else if (!_isFavorites || tracks.isNotEmpty)
+        else if (!_isFavorites && tracks.isNotEmpty)
+          IconButton(
+            tooltip: '添加歌曲',
+            onPressed: () => _addSongs(playlist),
+            icon: const Icon(Icons.add_rounded, color: AppColors.indigo),
+          ),
+        if (!_editing && (!_isFavorites || tracks.isNotEmpty))
           IconButton(
             tooltip: '更多',
             onPressed: () => _showMenu(playlist),

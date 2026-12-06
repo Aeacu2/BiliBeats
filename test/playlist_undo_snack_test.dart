@@ -251,7 +251,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(SettingsSheet), findsOneWidget);
 
-      await tester.tap(find.text('导出资料库'));
+      final export = find.text('导出资料库');
+      await tester.ensureVisible(export);
+      await tester.pumpAndSettle();
+      await tester.tap(export);
       await pumpUntil(tester, () => exportCalled);
 
       // Dismiss the sheet while Clipboard.setData is still pending.
@@ -315,7 +318,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(SettingsSheet), findsOneWidget);
 
-      await tester.tap(find.text('导入资料库'));
+      final import = find.text('导入资料库');
+      await tester.ensureVisible(import);
+      await tester.pumpAndSettle();
+      await tester.tap(import);
       await pumpUntil(tester, () => importCalled);
 
       // Dismiss the sheet while Clipboard.getData is still pending.

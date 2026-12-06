@@ -25,15 +25,19 @@ class AppColors {
   static const Color white45 = Color(0x73FFFFFF); // white 45%
 
   // Neutral ramp (cool near-black, not pure #000 — reads more refined).
-  static const Color background = Color(0xFF08080A);
-  static const Color backgroundElevated = Color(0xFF101014);
+  static const Color background = Color(0xFF0B0B13);
+  static const Color backgroundElevated = Color(0xFF151522);
+  static const Color surfaceRaised = Color(0xFF202034);
+  static const Color indigo = Color(0xFFC2B8FF);
+  static const Color indigoSurface = Color(0xFF272340);
+  static const Color accentSoft = Color(0xFFFF7598);
 
   /// One step deeper than [backgroundElevated]: nested surfaces and the cover
   /// placeholder read as "card on card" instead of fighting for the same tone.
-  static const Color surfaceDeep = Color(0xFF141416);
+  static const Color surfaceDeep = Color(0xFF191929);
 
   /// Fill for the search field and other inset controls.
-  static const Color fieldFill = Color(0xFF1B1B1F);
+  static const Color fieldFill = Color(0xFF1D1D2D);
   static const Color hairline = Color(0x14FFFFFF); // subtle borders
   static const Color hairlineStrong = Color(0x26FFFFFF);
 
@@ -41,8 +45,7 @@ class AppColors {
   static const Color textPrimary = Color(0xFFFFFFFF);
   static const Color textSecondary = Color(0xB3FFFFFF); // 70%
   static const Color textMuted = Color(0x8CFFFFFF); // 55%
-  static const Color textFaint = Color(
-      0x78FFFFFF); // 47% — was 35% (0x59) →45% (0x73) still 4.47:1, now 4.71:1 for WCAG AA
+  static const Color textFaint = Color(0x86FFFFFF); // 53%
 
   // Semantic
   static const Color success = Color(0xFF34C77B);
@@ -61,6 +64,10 @@ class AppRadius {
   static const double lg = 20;
   static const double xl = 28;
   static const double pill = 999;
+}
+
+class AppLayout {
+  static const double contentWidth = 920;
 }
 
 /// A tuned system-font type scale. We deliberately do NOT declare a custom

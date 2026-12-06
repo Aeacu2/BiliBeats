@@ -49,15 +49,31 @@ class OnlineSearchController extends ChangeNotifier {
 
   Future<void> _loadHistory() async {
     final token = _historyToken;
-    final history = await SearchHistory.get();
-    if (token != _historyToken) return;
+    try {
+      _updateHistory(token, await SearchHistory.get());
+    } catch (e) {
+      debugPrint('Search history read failed: $e');
+    }
+  }
+
+  Future<void> _recordHistory(String query) async {
+    final token = ++_historyToken;
+    try {
+      _updateHistory(token, await SearchHistory.add(query));
+    } catch (e) {
+      debugPrint('Search history write failed: $e');
+    }
+  }
+
+  void _updateHistory(int token, List<String> history) {
+    if (token != _historyToken || listEquals(_history, history)) return;
     _history = history;
     notifyListeners();
   }
 
   Future<void> search(String raw) async {
     final query = raw.trim();
-    if (query.isEmpty) return;
+    if (query.isEmpty || (_loading && query == _query)) return;
 
     final token = ++_token;
     _query = query;
@@ -69,19 +85,12 @@ class OnlineSearchController extends ChangeNotifier {
     _loadingMore = false;
     _loadMoreFailed = false;
     _nextPage = null;
+
+    // Loading or saving local history cannot hold up a network search.
+    final history = _recordHistory(query);
     notifyListeners();
-
-    final historyToken = _historyToken;
     try {
-      final history = await SearchHistory.add(query);
-      if (historyToken == _historyToken) _history = history;
-    } catch (e) {
-      debugPrint('Search history write failed: $e');
-    }
-
-    if (token != _token) return;
-
-    try {
+      if (token != _token) return;
       final result = await BilibiliSdk.startSearch(query);
       if (token != _token) return;
       _results = [
@@ -90,12 +99,17 @@ class OnlineSearchController extends ChangeNotifier {
       ];
       _nextPage = result.next;
     } catch (e) {
-      debugPrint('Search error: $e');
-      if (token != _token) return;
-      _failed = true;
+      if (token == _token) {
+        debugPrint('Search error: $e');
+        _failed = true;
+      }
+    } finally {
+      if (token == _token) {
+        _loading = false;
+        notifyListeners();
+      }
+      await history;
     }
-    _loading = false;
-    notifyListeners();
   }
 
   Future<void> retry() => search(_query);

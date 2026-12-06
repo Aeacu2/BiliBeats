@@ -48,7 +48,7 @@ class LibraryController extends ChangeNotifier {
   final List<StreamSubscription<void>> _subs = [];
 
   List<Track> _downloaded = const [];
-  Set<String> _downloadedIds = const {};
+  Map<String, Track> _downloadedById = const {};
   List<Playlist> _playlists = const [];
   List<Track> _recent = const [];
   Map<String, PlayStat> _plays = const {};
@@ -68,7 +68,8 @@ class LibraryController extends ChangeNotifier {
 
   /// Downloaded tracks, most recently downloaded first.
   List<Track> get downloaded => _downloaded;
-  bool isDownloaded(String id) => _downloadedIds.contains(id);
+  bool isDownloaded(String id) => _downloadedById.containsKey(id);
+  Track? downloadedTrack(String id) => _downloadedById[id];
 
   List<Playlist> get playlists => _playlists;
   List<Track> get recent => _recent;
@@ -100,7 +101,7 @@ class LibraryController extends ChangeNotifier {
   /// The subset of [tracks] that can play right now, in order.
   List<Track> playableOf(List<Track> tracks) => [
         for (final t in tracks)
-          if (_downloadedIds.contains(t.id)) t
+          if (isDownloaded(t.id)) t
       ];
 
   List<Track>? _sortedCache;
@@ -323,21 +324,21 @@ class LibraryController extends ChangeNotifier {
     ]);
     if (_disposed || seq != _reloadSeq) return;
 
-    final known = _downloadedIds;
+    final known = _downloadedById;
     final downloaded = results[0] as List<Track>;
     // Most events (a favourite, a playlist) leave the downloads as they
     // were: keeping the same list keeps the sort and artist work done on it.
     final downloadsChanged = !_sameTrackInstances(_downloaded, downloaded);
     if (downloadsChanged) {
       _downloaded = List.unmodifiable(downloaded);
-      _downloadedIds = {for (final t in _downloaded) t.id};
+      _downloadedById = {for (final t in _downloaded.reversed) t.id: t};
       _teachArtists();
     }
     final wasLoaded = _loaded;
     if (wasLoaded) {
       // A song that just arrived gets its real name looked up.
       for (final track in _downloaded) {
-        if (!known.contains(track.id)) TrackNaming.autoName(track);
+        if (!known.containsKey(track.id)) TrackNaming.autoName(track);
       }
     }
 

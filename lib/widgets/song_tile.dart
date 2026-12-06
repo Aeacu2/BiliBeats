@@ -57,13 +57,8 @@ class SongTile extends StatelessWidget {
     this.detail,
   });
 
-  static Track _resolve(LibraryController library, Track track) {
-    if (!library.isDownloaded(track.id)) return track;
-    for (final copy in library.downloaded) {
-      if (copy.id == track.id) return copy;
-    }
-    return track;
-  }
+  static Track _resolve(LibraryController library, Track track) =>
+      library.downloadedTrack(track.id) ?? track;
 
   @override
   Widget build(BuildContext context) {
@@ -136,16 +131,22 @@ class SongTile extends StatelessWidget {
                           mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTypography.body.copyWith(
-                                fontWeight: FontWeight.w500,
-                                height: 1.25,
-                                color: current
-                                    ? AppColors.accent
-                                    : AppColors.textPrimary,
+                            Semantics(
+                              label: current ? '当前曲目：$title' : null,
+                              excludeSemantics: current,
+                              child: Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTypography.body.copyWith(
+                                  fontWeight: current
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  height: 1.25,
+                                  color: current
+                                      ? AppColors.accentSoft
+                                      : AppColors.textPrimary,
+                                ),
                               ),
                             ),
                             const SizedBox(height: 3),
