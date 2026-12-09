@@ -126,10 +126,10 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
             SliderTheme(
               data: SliderTheme.of(context).copyWith(
                 trackHeight: _drag == null ? 4 : 6,
-                activeTrackColor: AppColors.indigo,
+                activeTrackColor: AppColors.textPrimary,
                 inactiveTrackColor: AppColors.white24,
-                thumbColor: AppColors.indigo,
-                overlayColor: AppColors.indigo.withValues(alpha: 0.15),
+                thumbColor: AppColors.textPrimary,
+                overlayColor: AppColors.white12,
                 trackShape: const _FullWidthTrack(),
                 thumbShape: RoundSliderThumbShape(
                   enabledThumbRadius: _drag == null ? 5 : 7,

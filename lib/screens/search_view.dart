@@ -190,11 +190,10 @@ class _SearchViewState extends State<SearchView> {
   List<Widget> _idle() {
     final history = _online.history;
     return [
-      _inset(_SearchIntro(onPaste: _pasteAndSearch)),
+      _inset(_PasteButton(onPressed: _pasteAndSearch), top: 0),
       if (history.isNotEmpty) ...[
         SliverToBoxAdapter(
           child: _SectionHeader(
-            icon: Icons.history_rounded,
             title: '最近搜索',
             action: TextButton(
               onPressed: _clearHistory,
@@ -226,7 +225,6 @@ class _SearchViewState extends State<SearchView> {
       ],
       SliverToBoxAdapter(
         child: _SectionHeader(
-          icon: Icons.auto_awesome_outlined,
           title: '为你推荐',
           subtitle: _recs.loading && _recs.tracks.isNotEmpty ? '正在更新…' : null,
           action: _recs.tracks.isEmpty || _recs.failed
@@ -251,9 +249,7 @@ class _SearchViewState extends State<SearchView> {
         return [
           _inset(
             _SearchStatus(
-              icon: Icons.cloud_off_rounded,
               title: '推荐加载失败',
-              detail: '稍后重试可重新获取推荐。',
               action: _retry(_recs.refresh),
             ),
             top: 0,
@@ -263,9 +259,7 @@ class _SearchViewState extends State<SearchView> {
       return [
         _inset(
           const _SearchStatus(
-            icon: Icons.headphones_rounded,
             title: '听几首歌后，这里会出现推荐',
-            detail: '播放记录、收藏和搜索可以帮助你发现更多音乐。',
           ),
           top: 0,
         ),
@@ -275,9 +269,7 @@ class _SearchViewState extends State<SearchView> {
       if (_recs.failed)
         _inset(
           _SearchStatus(
-            icon: Icons.cloud_off_rounded,
             title: '换一批失败',
-            detail: '你仍可浏览当前推荐。',
             action: _retry(() => _recs.refresh(another: true)),
           ),
           top: 0,
@@ -303,14 +295,12 @@ class _SearchViewState extends State<SearchView> {
       if (!submitted)
         _inset(
           _SearchPrompt(
-            query: query,
             onTap: () => widget.onSearchOnline(query),
           ),
         ),
       if (matches.isNotEmpty) ...[
         SliverToBoxAdapter(
           child: _SectionHeader(
-            icon: Icons.library_music_outlined,
             title: '我的音乐',
             subtitle: '${matches.length} 首匹配',
             action: canCollapse
@@ -328,16 +318,13 @@ class _SearchViewState extends State<SearchView> {
       ] else if (!submitted)
         _inset(
           const _SearchStatus(
-            icon: Icons.library_music_outlined,
             title: '设备上没有匹配的歌曲',
-            detail: '可继续在哔哩哔哩搜索。',
             announce: false,
           ),
         ),
       if (submitted) ...[
         SliverToBoxAdapter(
           child: _SectionHeader(
-            icon: Icons.travel_explore_rounded,
             title: '哔哩哔哩',
             subtitle: _online.results.isEmpty
                 ? null
@@ -356,7 +343,6 @@ class _SearchViewState extends State<SearchView> {
       return [
         _inset(
           _SearchStatus(
-            icon: Icons.cloud_off_rounded,
             title: '无法连接哔哩哔哩',
             detail: '请检查网络连接后重试。',
             action: _retry(_online.retry),
@@ -369,7 +355,6 @@ class _SearchViewState extends State<SearchView> {
       return [
         _inset(
           _SearchStatus(
-            icon: Icons.search_off_rounded,
             title: '没有找到匹配结果',
             detail: '试试更短的关键词，或直接粘贴视频链接或 BV 号。',
             action: _PasteButton(onPressed: _pasteAndSearch),
@@ -428,7 +413,6 @@ class _SearchViewState extends State<SearchView> {
             ? const _LoadingLabel('正在加载更多…')
             : failed
                 ? _SearchStatus(
-                    icon: Icons.cloud_off_rounded,
                     title: '更多结果加载失败',
                     action: _retry(onPressed),
                   )
@@ -450,53 +434,13 @@ class _SearchViewState extends State<SearchView> {
       );
 }
 
-class _SearchIntro extends StatelessWidget {
-  final VoidCallback onPaste;
-
-  const _SearchIntro({required this.onPaste});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [AppColors.indigoSurface, AppColors.backgroundElevated],
-        ),
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: AppColors.hairline),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Semantics(
-            header: true,
-            child: const Text('搜索音乐', style: AppTypography.titleLarge),
-          ),
-          const SizedBox(height: 6),
-          const Text(
-            '输入歌名、歌手、BV 号或哔哩哔哩链接。',
-            style: AppTypography.bodyMedium,
-          ),
-          const SizedBox(height: 10),
-          _PasteButton(onPressed: onPaste),
-        ],
-      ),
-    );
-  }
-}
-
 class _SectionHeader extends StatelessWidget {
-  final IconData icon;
   final String title;
   final String? subtitle;
   final Widget? action;
   final bool announce;
 
   const _SectionHeader({
-    required this.icon,
     required this.title,
     this.subtitle,
     this.action,
@@ -511,8 +455,6 @@ class _SectionHeader extends StatelessWidget {
         constraints: const BoxConstraints(minHeight: 48),
         child: Row(
           children: [
-            Icon(icon, color: AppColors.indigo, size: 21),
-            const SizedBox(width: 10),
             Expanded(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -555,11 +497,6 @@ class _HistoryChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ActionChip(
-      avatar: const Icon(
-        Icons.history_rounded,
-        color: AppColors.textMuted,
-        size: 17,
-      ),
       label: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 220),
         child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -567,8 +504,8 @@ class _HistoryChip extends StatelessWidget {
       labelStyle: AppTypography.bodyMedium.copyWith(
         color: AppColors.textPrimary,
       ),
-      backgroundColor: AppColors.surfaceRaised,
-      side: const BorderSide(color: AppColors.hairline),
+      backgroundColor: AppColors.fieldFill,
+      side: BorderSide.none,
       shape: const StadiumBorder(),
       materialTapTargetSize: MaterialTapTargetSize.padded,
       onPressed: onTap,
@@ -583,103 +520,42 @@ class _PasteButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return OutlinedButton.icon(
-      onPressed: onPressed,
-      icon: const Icon(Icons.content_paste_rounded, size: 18),
-      label: const Text('粘贴并搜索'),
-      style: OutlinedButton.styleFrom(
-        foregroundColor: AppColors.textPrimary,
-        side: const BorderSide(color: AppColors.hairlineStrong),
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: TextButton.icon(
+        onPressed: onPressed,
+        icon: const Icon(Icons.content_paste_rounded, size: 18),
+        label: const Text('粘贴并搜索'),
       ),
     );
   }
 }
 
 class _SearchPrompt extends StatelessWidget {
-  final String query;
   final VoidCallback onTap;
 
-  const _SearchPrompt({required this.query, required this.onTap});
+  const _SearchPrompt({required this.onTap});
 
   @override
   Widget build(BuildContext context) {
-    final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(AppRadius.md),
-      side: const BorderSide(color: AppColors.hairlineStrong),
-    );
-    return Semantics(
-      button: true,
-      child: Material(
-        color: AppColors.indigoSurface,
-        shape: shape,
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          customBorder: shape,
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Row(
-              children: [
-                const _SearchIcon(Icons.travel_explore_rounded),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('在哔哩哔哩搜索', style: AppTypography.headline),
-                      const SizedBox(height: 3),
-                      Text(
-                        query,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTypography.bodyMedium,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 10),
-                const Icon(
-                  Icons.arrow_forward_rounded,
-                  color: AppColors.accentSoft,
-                  size: 22,
-                ),
-              ],
-            ),
-          ),
-        ),
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: TextButton.icon(
+        icon: const Icon(Icons.travel_explore_rounded, size: 20),
+        onPressed: onTap,
+        label: const Text('在哔哩哔哩搜索'),
       ),
-    );
-  }
-}
-
-class _SearchIcon extends StatelessWidget {
-  final IconData icon;
-
-  const _SearchIcon(this.icon);
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 42,
-      height: 42,
-      decoration: BoxDecoration(
-        color: AppColors.white06,
-        borderRadius: BorderRadius.circular(AppRadius.sm),
-      ),
-      child: Icon(icon, size: 23, color: AppColors.indigo),
     );
   }
 }
 
 class _SearchStatus extends StatelessWidget {
-  final IconData icon;
   final String title;
   final String? detail;
   final Widget? action;
   final bool announce;
 
   const _SearchStatus({
-    required this.icon,
     required this.title,
     this.detail,
     this.action,
@@ -688,42 +564,20 @@ class _SearchStatus extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.backgroundElevated,
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        border: Border.all(color: AppColors.hairline),
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Semantics(
             liveRegion: announce,
-            child: Row(
-              children: [
-                _SearchIcon(icon),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(title, style: AppTypography.headline),
-                      if (detail != null) ...[
-                        const SizedBox(height: 3),
-                        Text(detail!, style: AppTypography.bodyMedium),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ),
+            child: Text(title, style: AppTypography.bodyMedium),
           ),
-          if (action != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: action!,
-            ),
+          if (detail != null) ...[
+            const SizedBox(height: 4),
+            Text(detail!, style: AppTypography.caption),
+          ],
+          if (action != null) action!,
         ],
       ),
     );

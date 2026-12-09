@@ -25,19 +25,15 @@ class AppColors {
   static const Color white45 = Color(0x73FFFFFF); // white 45%
 
   // Neutral ramp (cool near-black, not pure #000 — reads more refined).
-  static const Color background = Color(0xFF0B0B13);
-  static const Color backgroundElevated = Color(0xFF151522);
-  static const Color surfaceRaised = Color(0xFF202034);
-  static const Color indigo = Color(0xFFC2B8FF);
-  static const Color indigoSurface = Color(0xFF272340);
-  static const Color accentSoft = Color(0xFFFF7598);
+  static const Color background = Color(0xFF08080A);
+  static const Color backgroundElevated = Color(0xFF101014);
 
   /// One step deeper than [backgroundElevated]: nested surfaces and the cover
   /// placeholder read as "card on card" instead of fighting for the same tone.
-  static const Color surfaceDeep = Color(0xFF191929);
+  static const Color surfaceDeep = Color(0xFF141416);
 
   /// Fill for the search field and other inset controls.
-  static const Color fieldFill = Color(0xFF1D1D2D);
+  static const Color fieldFill = Color(0xFF1B1B1F);
   static const Color hairline = Color(0x14FFFFFF); // subtle borders
   static const Color hairlineStrong = Color(0x26FFFFFF);
 

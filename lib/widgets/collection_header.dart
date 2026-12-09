@@ -37,107 +37,92 @@ class CollectionHeader extends StatelessWidget {
     this.showActions = true,
   });
 
+  static const double _art = 176;
+
   @override
   Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(round ? _art / 2 : AppRadius.lg);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(AppRadius.xl),
-          border: Border.all(color: AppColors.hairline),
-          gradient: const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [AppColors.indigoSurface, AppColors.backgroundElevated],
-          ),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: LayoutBuilder(builder: (context, constraints) {
-            final artworkSize = (constraints.maxWidth * .32).clamp(60.0, 144.0);
-            final radius = BorderRadius.circular(
-              round ? artworkSize / 2 : AppRadius.md,
-            );
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    ClipRRect(
-                      borderRadius: radius,
-                      child: coverUrl.isNotEmpty
-                          ? CachedCoverImage(
-                              url: coverUrl,
-                              width: artworkSize,
-                              height: artworkSize)
-                          : SizedBox.square(
-                              dimension: artworkSize,
-                              child: ColoredBox(
-                                color: AppColors.surfaceRaised,
-                                child: Icon(placeholder,
-                                    size: artworkSize * .45,
-                                    color: placeholderColor),
-                              ),
-                            ),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Semantics(
-                            header: true,
-                            child: Text(title,
-                                maxLines: 3,
-                                overflow: TextOverflow.ellipsis,
-                                style: AppTypography.titleLarge),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            playable.length == count
-                                ? '$count 首'
-                                : '$count 首 · ${playable.length} 首可离线播放',
-                            style: AppTypography.bodyMedium,
-                          ),
-                        ],
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
+      child: Column(
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: radius,
+              boxShadow: const [
+                BoxShadow(
+                  color: AppColors.black50,
+                  blurRadius: 36,
+                  spreadRadius: -10,
+                  offset: Offset(0, 18),
+                ),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: radius,
+              child: coverUrl.isNotEmpty
+                  ? CachedCoverImage(url: coverUrl, width: _art, height: _art)
+                  : SizedBox(
+                      width: _art,
+                      height: _art,
+                      child: ColoredBox(
+                        color: AppColors.fieldFill,
+                        child: Icon(placeholder,
+                            size: 56, color: placeholderColor),
                       ),
                     ),
-                  ],
-                ),
-                if (showActions && count > 0) ...[
-                  const SizedBox(height: 16),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 400),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: PrimaryButton(
-                            icon: Icons.play_arrow_rounded,
-                            label: '播放',
-                            onPressed: playable.isEmpty
-                                ? null
-                                : () => playCollection(playable),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: PrimaryButton(
-                            icon: Icons.shuffle_rounded,
-                            label: '随机',
-                            secondary: true,
-                            onPressed: playable.isEmpty
-                                ? null
-                                : () => playCollection(playable, shuffle: true),
-                          ),
-                        ),
-                      ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          Semantics(
+            header: true,
+            child: Text(
+              title,
+              maxLines: 2,
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.titleLarge,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            playable.length == count
+                ? '$count 首'
+                : '$count 首 · ${playable.length} 首可离线播放',
+            textAlign: TextAlign.center,
+            style: AppTypography.caption.copyWith(fontSize: 13),
+          ),
+          if (showActions && count > 0) ...[
+            const SizedBox(height: 18),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 400),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: PrimaryButton(
+                      icon: Icons.play_arrow_rounded,
+                      label: '播放',
+                      onPressed: playable.isEmpty
+                          ? null
+                          : () => playCollection(playable),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: PrimaryButton(
+                      icon: Icons.shuffle_rounded,
+                      label: '随机',
+                      secondary: true,
+                      onPressed: playable.isEmpty
+                          ? null
+                          : () => playCollection(playable, shuffle: true),
                     ),
                   ),
                 ],
-              ],
-            );
-          }),
-        ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

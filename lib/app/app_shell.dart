@@ -197,7 +197,6 @@ class _AppShellState extends State<AppShell>
                   const BoxConstraints(maxWidth: AppLayout.contentWidth),
               child: Column(
                 children: [
-                  if (!keyboardOpen) const _ShellHeading(),
                   _searchBar(),
                   Expanded(
                     key: const ValueKey('shell-content'),
@@ -265,105 +264,66 @@ class _AppShellState extends State<AppShell>
 
   Widget _searchBar() {
     return Padding(
-      key: const ValueKey('search-bar'),
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
+      padding: const EdgeInsets.fromLTRB(16, 4, 6, 6),
       child: Row(
         children: [
           Expanded(
             child: ValueListenableBuilder<String>(
               valueListenable: _query,
-              builder: (context, query, _) {
-                final border = OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                  borderSide: const BorderSide(color: AppColors.hairline),
-                );
-                return TextField(
-                  controller: _searchText,
-                  focusNode: _searchFocus,
-                  textInputAction: TextInputAction.search,
-                  autocorrect: false,
-                  style: AppTypography.body,
-                  onSubmitted: _submitOnline,
-                  decoration: InputDecoration(
-                    filled: true,
-                    fillColor: AppColors.fieldFill,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 13),
-                    enabledBorder: border,
-                    focusedBorder: border.copyWith(
-                      borderSide: const BorderSide(color: AppColors.indigo),
-                    ),
-                    hintText: '搜索歌曲、歌手、BV 号或链接',
-                    hintMaxLines: 1,
-                    hintStyle: AppTypography.body.copyWith(
-                      color: AppColors.textFaint,
-                    ),
-                    prefixIcon: const Icon(Icons.search_rounded,
-                        color: AppColors.indigo, size: 22),
-                    suffixIcon: query.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: '清除',
-                            onPressed: () {
-                              _searchText.clear();
-                              _searchFocus.requestFocus();
-                            },
-                            icon: const Icon(Icons.cancel_rounded,
-                                color: AppColors.textFaint, size: 18),
-                          ),
+              builder: (context, query, _) => TextField(
+                controller: _searchText,
+                focusNode: _searchFocus,
+                textInputAction: TextInputAction.search,
+                autocorrect: false,
+                style: AppTypography.body,
+                onSubmitted: _submitOnline,
+                decoration: InputDecoration(
+                  filled: true,
+                  fillColor: AppColors.fieldFill,
+                  constraints: const BoxConstraints(minHeight: 48),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  border: const OutlineInputBorder(
+                    borderRadius:
+                        BorderRadius.all(Radius.circular(AppRadius.pill)),
+                    borderSide: BorderSide.none,
                   ),
-                );
-              },
+                  hintText: '搜索',
+                  hintStyle: AppTypography.body.copyWith(
+                    color: AppColors.textFaint,
+                  ),
+                  prefixIcon: const Icon(Icons.search_rounded,
+                      color: AppColors.textMuted, size: 21),
+                  suffixIcon: query.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: '清除',
+                          onPressed: () {
+                            _searchText.clear();
+                            _searchFocus.requestFocus();
+                          },
+                          icon: const Icon(Icons.cancel_rounded,
+                              color: AppColors.textFaint, size: 18),
+                        ),
+                ),
+              ),
             ),
           ),
-          if (_searchActive) ...[
-            const SizedBox(width: 4),
-            TextButton(onPressed: _exitSearch, child: const Text('取消')),
+          if (_searchActive)
+            TextButton(
+              onPressed: _exitSearch,
+              child: const Text('取消',
+                  style: TextStyle(color: AppColors.textPrimary)),
+            )
+          else ...[
+            const _DownloadsButton(),
+            IconButton(
+              tooltip: '设置',
+              onPressed: () => SettingsSheet.show(context),
+              icon: const Icon(Icons.settings_outlined,
+                  color: AppColors.textMuted, size: 23),
+            ),
           ],
-        ],
-      ),
-    );
-  }
-}
-
-class _ShellHeading extends StatelessWidget {
-  const _ShellHeading();
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 4, 12, 4),
-      child: Row(
-        children: [
-          Container(
-            width: 32,
-            height: 32,
-            decoration: BoxDecoration(
-              color: AppColors.indigoSurface,
-              borderRadius: BorderRadius.circular(AppRadius.sm),
-            ),
-            child: const Icon(Icons.graphic_eq_rounded,
-                color: AppColors.indigo, size: 22),
-          ),
-          const SizedBox(width: 10),
-          const Expanded(
-            child: Text(
-              'BiliBeats',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppTypography.titleLarge,
-            ),
-          ),
-          const _DownloadsButton(),
-          IconButton(
-            tooltip: '设置',
-            onPressed: () {
-              FocusManager.instance.primaryFocus?.unfocus();
-              SettingsSheet.show(context);
-            },
-            icon: const Icon(Icons.settings_outlined, size: 23),
-          ),
         ],
       ),
     );
@@ -398,9 +358,11 @@ class _DownloadsButton extends StatelessWidget {
             },
             icon: Badge(
               isLabelVisible: status.isNotEmpty,
-              backgroundColor: failed ? AppColors.accentSoft : AppColors.indigo,
+              backgroundColor:
+                  failed ? AppColors.accent : AppColors.textSecondary,
               offset: const Offset(2, -1),
-              child: const Icon(Icons.download_for_offline_outlined, size: 24),
+              child: const Icon(Icons.download_rounded,
+                  color: AppColors.textMuted, size: 23),
             ),
           ),
         );

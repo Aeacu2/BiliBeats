@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -24,6 +25,7 @@ import '../widgets/playback_queue_sheet.dart';
 import '../widgets/player_seek_bar.dart';
 import '../widgets/shimmer.dart';
 import '../widgets/sleep_timer_sheet.dart';
+import '../widgets/track_cover_sheet.dart';
 import '../widgets/track_sheet.dart';
 
 /// The full-screen player with artwork or lyrics and the live queue controls.
@@ -161,6 +163,18 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     unawaited(_runPlaybackAction(() => _handler.seek(position)));
   }
 
+  Future<void> _openCoverSheet(Track track) async {
+    final cover = await TrackCoverSheet.pick(context, track);
+    if (cover == null) return;
+    try {
+      final updated = await DatabaseService.setTrackCover(track, cover);
+      _handler.updateTrackMetadata(updated);
+    } catch (error) {
+      debugPrint('Cover save failed: $error');
+      if (mounted) showAppToast(context, message: '封面保存失败，请重试');
+    }
+  }
+
   Future<void> _openLyricsSheet() async {
     final track = _handler.currentTrack;
     if (track == null) return;
@@ -241,7 +255,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     );
   }
 
-  static const double _gutter = 18;
+  static const double _gutter = 16;
 
   double _controlHeight(BuildContext context) {
     final scale = MediaQuery.textScalerOf(context);
@@ -327,221 +341,223 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
   }
 
   Widget _mediaPane(Track track) {
-    final labelStyle = Theme.of(context).textTheme.labelLarge?.merge(
-          AppTypography.bodyMedium,
-        );
-    return Column(
-      children: [
-        if (_calibrating == null) ...[
-          SegmentedButton<bool>(
-            segments: const [
-              ButtonSegment(value: false, label: Text('封面')),
-              ButtonSegment(value: true, label: Text('歌词'), tooltip: '歌词'),
-            ],
-            selected: {_showLyrics},
-            showSelectedIcon: false,
-            onSelectionChanged: (selection) => _selectLyrics(selection.single),
-            style: ButtonStyle(
-              padding: const WidgetStatePropertyAll(
-                EdgeInsets.symmetric(horizontal: 22, vertical: 7),
-              ),
-              minimumSize: const WidgetStatePropertyAll(Size(74, 36)),
-              visualDensity: VisualDensity.standard,
-              tapTargetSize: MaterialTapTargetSize.padded,
-              side: const WidgetStatePropertyAll(
-                BorderSide(color: AppColors.hairlineStrong),
-              ),
-              foregroundColor: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.selected)
-                    ? AppColors.indigo
-                    : AppColors.textSecondary,
-              ),
-              backgroundColor: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.selected)
-                    ? AppColors.indigoSurface
-                    : AppColors.backgroundElevated,
-              ),
-              textStyle: WidgetStatePropertyAll(labelStyle),
+    return AnimatedSwitcher(
+      duration: AppMotion.durationOf(context, AppMotion.base),
+      switchInCurve: AppMotion.standard,
+      switchOutCurve: AppMotion.standardReverse,
+      layoutBuilder: (current, previous) => Stack(
+        alignment: Alignment.center,
+        children: [
+          for (final child in previous)
+            ExcludeFocus(
+              child: ExcludeSemantics(child: IgnorePointer(child: child)),
             ),
-          ),
-          const SizedBox(height: 8),
+          if (current != null) current,
         ],
-        Expanded(
-          child: AnimatedSwitcher(
-            duration: AppMotion.durationOf(context, AppMotion.base),
-            switchInCurve: AppMotion.standard,
-            switchOutCurve: AppMotion.standardReverse,
-            layoutBuilder: (current, previous) => Stack(
-              alignment: Alignment.center,
-              children: [
-                for (final child in previous)
-                  ExcludeFocus(
-                    child: ExcludeSemantics(child: IgnorePointer(child: child)),
-                  ),
-                if (current != null) current,
-              ],
+      ),
+      child: _showLyrics
+          ? KeyedSubtree(
+              key: const ValueKey('lyrics'),
+              child: _lyricsPane(),
+            )
+          : _Artwork(
+              key: const ValueKey('art'),
+              track: track,
+              onTap: () => _selectLyrics(true),
+              onPrevious: () => _runPlaybackAction(_handler.skipToPrevious),
+              onNext: () => _runPlaybackAction(_handler.skipToNext),
             ),
-            child: _showLyrics
-                ? KeyedSubtree(
-                    key: const ValueKey('lyrics'),
-                    child: _lyricsPane(),
-                  )
-                : _Artwork(
-                    key: const ValueKey('art'),
-                    track: track,
-                    onTap: () => _selectLyrics(true),
-                    onPrevious: () =>
-                        _runPlaybackAction(_handler.skipToPrevious),
-                    onNext: () => _runPlaybackAction(_handler.skipToNext),
-                  ),
-          ),
-        ),
-      ],
     );
   }
 
   Widget _controls(Track track) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: AppColors.backgroundElevated.withValues(alpha: 0.96),
-        borderRadius: BorderRadius.circular(AppRadius.xl),
-        border: Border.all(color: AppColors.hairlineStrong),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 13, 8, 12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(left: 10, right: 4),
-              child: _titleRow(track),
-            ),
-            const SizedBox(height: 4),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: ValueListenableBuilder<int>(
-                valueListenable: TrimStore.changes,
-                builder: (context, _, __) {
-                  final trim = TrimStore.of(track.id);
-                  return PlayerSeekBar(
-                    // A drag held across a track change is dropped with it.
-                    key: ValueKey(track.id),
-                    position: _position,
-                    duration: _handler.durationNotifier,
-                    fallback: Duration(seconds: track.duration),
-                    onSeek: _seek,
-                    start: trim?.start ?? Duration.zero,
-                    end: trim?.end,
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 10),
-            _transport(),
-          ],
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 10, right: 4),
+          child: _titleRow(track),
         ),
-      ),
+        const SizedBox(height: 4),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: ValueListenableBuilder<int>(
+            valueListenable: TrimStore.changes,
+            builder: (context, _, __) {
+              final trim = TrimStore.of(track.id);
+              return PlayerSeekBar(
+                // A drag held across a track change is dropped with it.
+                key: ValueKey(track.id),
+                position: _position,
+                duration: _handler.durationNotifier,
+                fallback: Duration(seconds: track.duration),
+                onSeek: _seek,
+                start: trim?.start ?? Duration.zero,
+                end: trim?.end,
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 10),
+        _transport(),
+      ],
     );
   }
 
   Widget _topBar(Track track) {
-    final calibrating = _calibrating != null;
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 54),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 96,
-            child: calibrating
-                ? Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton(
-                      onPressed: () => _calibrate(0),
-                      child: const Text('重置'),
-                    ),
-                  )
-                : Row(
-                    children: [
-                      _PlayerIconButton(
-                        tooltip: '收起',
-                        icon: Icons.keyboard_arrow_down_rounded,
-                        onPressed: () => Navigator.of(context).maybePop(),
-                      ),
-                      ValueListenableBuilder<SleepTimerState>(
-                        valueListenable: _handler.sleepTimerNotifier,
-                        builder: (context, sleep, _) => _PlayerIconButton(
-                          tooltip: '睡眠定时',
-                          icon: sleep.isActive
-                              ? Icons.bedtime_rounded
-                              : Icons.bedtime_outlined,
-                          active: sleep.isActive,
-                          onPressed: () => SleepTimerSheet.show(context),
-                        ),
-                      ),
-                    ],
-                  ),
-          ),
-          Expanded(
-            child: ValueListenableBuilder<SleepTimerState>(
-              valueListenable: _handler.sleepTimerNotifier,
-              builder: (context, sleep, _) => Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Semantics(
-                    header: true,
-                    child: Text(
-                      calibrating ? '歌词校准' : '正在播放',
-                      style: AppTypography.bodyMedium
-                          .copyWith(color: AppColors.textPrimary),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  if (sleep.isActive && !calibrating)
-                    Text(
-                      sleep.mode == SleepTimerMode.endOfTrack
-                          ? '播完本首暂停'
-                          : '剩余 ${formatDuration(sleep.remaining)}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTypography.caption.copyWith(
-                        color: AppColors.indigo,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                ],
+    const sideWidth = 2 * _PlayerIconButton.size;
+    const height = BoxConstraints(minHeight: 54);
+    if (_calibrating != null) {
+      return ConstrainedBox(
+        constraints: height,
+        child: Row(
+          children: [
+            SizedBox(
+              width: sideWidth,
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton(
+                  onPressed: () => _calibrate(0),
+                  child: const Text('重置'),
+                ),
               ),
             ),
-          ),
-          SizedBox(
-            width: 96,
-            child: calibrating
-                ? Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton(
-                      onPressed: _endCalibration,
-                      child: const Text('完成'),
-                    ),
-                  )
-                : Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      if (_showLyrics)
-                        _PlayerIconButton(
-                          tooltip: '歌词选项',
-                          icon: Icons.tune_rounded,
-                          onPressed: _openLyricsSheet,
-                        ),
-                      _PlayerIconButton(
-                        tooltip: '更多',
-                        icon: Icons.more_horiz_rounded,
-                        onPressed: () =>
-                            TrackSheet.show(context, track, forPlayer: true),
-                      ),
-                    ],
+            Expanded(
+              child: Semantics(
+                header: true,
+                child: const Text(
+                  '歌词校准',
+                  style: AppTypography.headline,
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ),
+            SizedBox(
+              width: sideWidth,
+              child: Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: TextButton(
+                  onPressed: _endCalibration,
+                  child: const Text('完成'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return ValueListenableBuilder<SleepTimerState>(
+      valueListenable: _handler.sleepTimerNotifier,
+      builder: (context, sleep, _) => LayoutBuilder(
+        builder: (context, constraints) {
+          final labelWidth = 2 *
+              MediaQuery.textScalerOf(context)
+                  .scale(AppTypography.headline.fontSize!);
+          final tabWidth = math.max(_PlayerIconButton.size, labelWidth + 8);
+          final stackTabs = constraints.maxWidth < 2 * (sideWidth + tabWidth);
+          final leading = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _PlayerIconButton(
+                tooltip: '收起',
+                icon: Icons.keyboard_arrow_down_rounded,
+                onPressed: () => Navigator.of(context).maybePop(),
+              ),
+              _PlayerIconButton(
+                tooltip: '睡眠定时',
+                icon: sleep.isActive
+                    ? Icons.bedtime_rounded
+                    : Icons.bedtime_outlined,
+                active: sleep.isActive,
+                onPressed: () => SleepTimerSheet.show(context),
+              ),
+            ],
+          );
+          final trailing = SizedBox(
+            width: sideWidth,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                _PlayerIconButton(
+                  tooltip: _showLyrics ? '歌词选项' : '封面选项',
+                  icon: Icons.tune_rounded,
+                  onPressed: _showLyrics
+                      ? _openLyricsSheet
+                      : () => _openCoverSheet(track),
+                ),
+                _PlayerIconButton(
+                  tooltip: '更多',
+                  icon: Icons.more_horiz_rounded,
+                  onPressed: () =>
+                      TrackSheet.show(context, track, forPlayer: true),
+                ),
+              ],
+            ),
+          );
+          final tabs = Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _viewTab('封面', lyrics: false),
+              _viewTab('歌词', lyrics: true),
+            ],
+          );
+
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ConstrainedBox(
+                constraints: height,
+                child: Row(
+                  children: [
+                    leading,
+                    Expanded(child: stackTabs ? const SizedBox() : tabs),
+                    trailing,
+                  ],
+                ),
+              ),
+              if (stackTabs) tabs,
+              if (sleep.isActive)
+                Text(
+                  sleep.mode == SleepTimerMode.endOfTrack
+                      ? '播完本首暂停'
+                      : '剩余 ${formatDuration(sleep.remaining)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.caption.copyWith(
+                    color: AppColors.textSecondary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _viewTab(String label, {required bool lyrics}) {
+    final selected = _showLyrics == lyrics;
+    return Semantics(
+      selected: selected,
+      child: TextButton(
+        onPressed: () => _selectLyrics(lyrics),
+        style: TextButton.styleFrom(
+          foregroundColor:
+              selected ? AppColors.textPrimary : AppColors.textSecondary,
+          textStyle: Theme.of(context).textTheme.labelLarge?.merge(
+                AppTypography.headline.copyWith(
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          minimumSize: const Size.square(_PlayerIconButton.size),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.sm),
           ),
-        ],
+        ),
+        child: Text(label),
       ),
     );
   }
@@ -625,8 +641,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                       ? Icons.favorite_rounded
                       : Icons.favorite_border_rounded,
                   key: ValueKey(favorite),
-                  color:
-                      favorite ? AppColors.accentSoft : AppColors.textPrimary,
+                  color: favorite ? AppColors.accent : AppColors.textPrimary,
                   size: 26,
                 ),
               ),
@@ -724,7 +739,6 @@ class _Artwork extends StatelessWidget {
         final size = constraints.biggest.shortestSide.clamp(0.0, 420.0);
         const shape = RoundedRectangleBorder(
           borderRadius: BorderRadius.all(Radius.circular(AppRadius.xl)),
-          side: BorderSide(color: AppColors.hairlineStrong),
         );
         return Center(
           child: DecoratedBox(
@@ -830,7 +844,7 @@ class _LyricsEmpty extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             const Icon(Icons.lyrics_outlined,
-                color: AppColors.indigo, size: 36),
+                color: AppColors.textSecondary, size: 36),
             const SizedBox(height: 14),
             const Text('暂无歌词', style: AppTypography.title),
             const SizedBox(height: 8),
@@ -843,8 +857,8 @@ class _LyricsEmpty extends StatelessWidget {
             FilledButton(
               onPressed: onFind,
               style: FilledButton.styleFrom(
-                backgroundColor: AppColors.indigoSurface,
-                foregroundColor: AppColors.indigo,
+                backgroundColor: AppColors.white12,
+                foregroundColor: AppColors.textSecondary,
                 minimumSize: const Size(48, 48),
               ),
               child: const Text('查找歌词'),
@@ -870,7 +884,7 @@ class _PlayButton extends StatelessWidget {
       padding: EdgeInsets.zero,
       constraints: const BoxConstraints.tightFor(width: 66, height: 66),
       style: IconButton.styleFrom(
-        backgroundColor: AppColors.accentSoft,
+        backgroundColor: AppColors.textPrimary,
         foregroundColor: AppColors.background,
       ),
       icon: AnimatedSwitcher(
@@ -888,6 +902,8 @@ class _PlayButton extends StatelessWidget {
 }
 
 class _PlayerIconButton extends StatelessWidget {
+  static const double size = 48;
+
   final String tooltip;
   final IconData icon;
   final double iconSize;
@@ -908,10 +924,9 @@ class _PlayerIconButton extends StatelessWidget {
       tooltip: tooltip,
       onPressed: onPressed,
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+      constraints: const BoxConstraints.tightFor(width: size, height: size),
       style: IconButton.styleFrom(
-        foregroundColor: active ? AppColors.indigo : AppColors.textPrimary,
-        backgroundColor: active ? AppColors.indigoSurface : null,
+        foregroundColor: active ? AppColors.accent : AppColors.textPrimary,
       ),
       icon: Icon(icon, size: iconSize),
     );
@@ -935,7 +950,7 @@ class _CalibrationBanner extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       decoration: BoxDecoration(
-        color: AppColors.indigoSurface,
+        color: AppColors.white12,
         borderRadius: BorderRadius.circular(AppRadius.md),
         border: Border.all(color: AppColors.hairlineStrong),
       ),

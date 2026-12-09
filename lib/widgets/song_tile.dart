@@ -144,7 +144,7 @@ class SongTile extends StatelessWidget {
                                       : FontWeight.w500,
                                   height: 1.25,
                                   color: current
-                                      ? AppColors.accentSoft
+                                      ? AppColors.accent
                                       : AppColors.textPrimary,
                                 ),
                               ),

@@ -401,8 +401,8 @@ class TrackNaming {
       DatabaseService.downloadedTrack(id);
 
   static Future<void> _save(Track track) async {
-    await DatabaseService.updateTrackMetadata(track);
-    _handler?.updateTrackMetadata(track);
+    final updated = await DatabaseService.updateTrackMetadata(track);
+    _handler?.updateTrackMetadata(updated);
   }
 
   static Future<void> _name(Track track) async {

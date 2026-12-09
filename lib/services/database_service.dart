@@ -344,6 +344,7 @@ class DatabaseService {
       a.uploader == b.uploader &&
       a.rawTitle == b.rawTitle &&
       a.named == b.named &&
+      a.coverEdited == b.coverEdited &&
       rebaseCover(a.coverUrl, docs) == rebaseCover(b.coverUrl, docs);
 
   static Future<bool> _legacyIsNewer() async {
@@ -686,12 +687,38 @@ class DatabaseService {
 
   /// The listener's edit (编辑信息), on every copy and on the metadata kept
   /// beside the audio.
-  static Future<void> updateTrackMetadata(Track updated) async {
+  static Future<Track> updateTrackMetadata(Track updated,
+      {bool editCover = false}) async {
     await _ensureLoaded();
+    final previous = _knownCopy(updated);
+    if (editCover) {
+      updated = updated.copyWith(coverEdited: true);
+    } else if (previous != null && previous.coverEdited) {
+      updated = updated.copyWith(
+        coverUrl: previous.coverUrl,
+        coverEdited: true,
+      );
+    }
+    return _saveTrackMetadata(updated);
+  }
+
+  /// Changes only the cover, using the metadata in the library at save time.
+  static Future<Track> setTrackCover(Track track, String coverUrl) async {
+    await _ensureLoaded();
+    final latest = _knownCopy(track) ?? track;
+    return _saveTrackMetadata(
+      latest.copyWith(coverUrl: coverUrl, coverEdited: true),
+    );
+  }
+
+  static Future<Track> _saveTrackMetadata(Track updated) async {
     final changed = _changeCopies(updated.id, (_) => updated);
     if (changed.downloaded) await _persistDownloaded();
     // Deliberate edit: this one does overwrite the on-disk copy.
-    await AudioDownloadService.saveTrackMetadata(updated, force: true);
+    await AudioDownloadService.saveTrackMetadata(
+      _knownCopy(updated) ?? updated,
+      force: true,
+    );
     // The playlists file holds a copy of every song in every playlist:
     // not rewritten for a song that is in none.
     if (changed.playlists) {
@@ -701,6 +728,7 @@ class DatabaseService {
     }
     if (changed.history) await _persistRecentlyPlayed();
     _historyChanged();
+    return _knownCopy(updated) ?? updated;
   }
 
   /// Records a track's measured loudness on every stored copy, leaving the
@@ -767,9 +795,14 @@ class DatabaseService {
       // the listener (or the matcher) named it, and that is the copy to bring
       // back, not the raw video the search result describes.
       final kept = known[track.id];
-      final resolved = kept == null || !kept.isNamed
-          ? track
-          : kept.copyWith(loudness: track.loudness ?? kept.loudness);
+      final Track resolved;
+      if (kept != null && kept.isNamed) {
+        resolved = kept.copyWith(loudness: track.loudness ?? kept.loudness);
+      } else if (kept != null && kept.coverEdited) {
+        resolved = track.copyWith(coverUrl: kept.coverUrl, coverEdited: true);
+      } else {
+        resolved = track;
+      }
       _downloadedTracks.insert(0, resolved);
       known.putIfAbsent(track.id, () => resolved);
       saved.add(resolved);

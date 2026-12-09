@@ -26,6 +26,9 @@ class Track {
   final String rawTitle;
   final String uploader;
   final String coverUrl;
+
+  /// The listener chose this cover, independently of the song's name.
+  final bool coverEdited;
   final int duration; // in seconds
   final String? audioUrl;
 
@@ -62,6 +65,7 @@ class Track {
     required this.uploader,
     required this.coverUrl,
     required this.duration,
+    this.coverEdited = false,
     this.audioUrl,
     this.loudness,
     this.named = false,
@@ -105,6 +109,7 @@ class Track {
       'rawTitle': rawTitle,
       'uploader': uploader,
       'coverUrl': coverUrl,
+      if (coverEdited && coverUrl.isNotEmpty) 'coverEdited': true,
       'duration': duration,
       // Not [audioUrl]: a signed link that expires within the hour. One
       // read back days later sent every download retry to a dead address.
@@ -176,6 +181,7 @@ class Track {
       rawTitle: rawTitleStr,
       uploader: uploader,
       coverUrl: coverUrl,
+      coverEdited: coverUrl.isNotEmpty && map['coverEdited'] == true,
       duration: duration,
       loudness: rawLoudness is num ? rawLoudness.toDouble() : null,
       named: map['named'] == true,
@@ -189,6 +195,7 @@ class Track {
     String? title,
     String? uploader,
     String? coverUrl,
+    bool? coverEdited,
     int? duration,
     String? audioUrl,
     double? loudness,
@@ -205,6 +212,7 @@ class Track {
       rawTitle: rawTitle,
       uploader: uploader ?? this.uploader,
       coverUrl: coverUrl ?? this.coverUrl,
+      coverEdited: coverEdited ?? this.coverEdited,
       duration: duration ?? this.duration,
       audioUrl: audioUrl ?? this.audioUrl,
       loudness: loudness ?? this.loudness,

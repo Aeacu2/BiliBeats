@@ -136,7 +136,7 @@ void main() {
 
   testWidgets('on the player', (tester) async {
     final handler = await boot(tester, const NowPlayingPage());
-    // 收起 · 歌词 · 更多 · 收藏 · play mode · 上一首 · 播放 · 下一首 · 播放队列
+    // 收起 · 睡眠定时 · 更多 · 收藏 · play mode · 上一首 · 播放 · 下一首 · 播放队列
     expectCentredTargets(tester, atLeast: 9);
     await finish(tester, handler);
   });
@@ -144,6 +144,21 @@ void main() {
   testWidgets('player controls fit a 320-point window', (tester) async {
     final handler = await boot(tester, const NowPlayingPage(), width: 320);
     expectCentredTargets(tester, atLeast: 9);
+    expect(find.text('正在播放'), findsNothing);
+    final cover = find.widgetWithText(TextButton, '封面');
+    final lyrics = find.widgetWithText(TextButton, '歌词');
+    for (final tab in [cover, lyrics]) {
+      expect(tester.getSize(tab).width, greaterThanOrEqualTo(48));
+      expect(tester.getSize(tab).height, greaterThanOrEqualTo(48));
+      expect(tester.getCenter(tab).dy,
+          closeTo(tester.getCenter(find.byTooltip('更多')).dy, 1));
+    }
+    await tester.tap(lyrics);
+    await tester.pump();
+    expect(find.byTooltip('歌词选项').hitTestable(), findsOneWidget);
+    await tester.tap(cover);
+    await tester.pump();
+    expect(find.byTooltip('歌词选项'), findsNothing);
     expect(tester.takeException(), isNull);
     await finish(tester, handler);
   });
@@ -153,6 +168,8 @@ void main() {
     final handler = await boot(tester, const NowPlayingPage(),
         width: 320, height: 460, textScale: 2);
     expect(find.byTooltip('睡眠定时').hitTestable(), findsOneWidget);
+    expect(find.widgetWithText(TextButton, '封面').hitTestable(), findsOneWidget);
+    expect(find.widgetWithText(TextButton, '歌词').hitTestable(), findsOneWidget);
     final play = find.byTooltip('暂停');
     await tester.ensureVisible(play);
     await tester.pump();
@@ -164,7 +181,7 @@ void main() {
   testWidgets('wide player keeps the cover and controls side by side',
       (tester) async {
     final handler = await boot(tester, const NowPlayingPage(), width: 960);
-    final cover = find.text('封面');
+    final cover = find.byKey(const ValueKey('art'));
     final play = find.byTooltip('暂停');
     expect(tester.getCenter(cover).dx, lessThan(480));
     expect(tester.getCenter(play).dx, greaterThan(480));

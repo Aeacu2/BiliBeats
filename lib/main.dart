@@ -146,9 +146,10 @@ class _StartupPage extends StatelessWidget {
               children: [
                 if (failed)
                   const Icon(Icons.error_outline_rounded,
-                      color: AppColors.accentSoft, size: 42)
+                      color: AppColors.accent, size: 42)
                 else
-                  const CircularProgressIndicator(color: AppColors.indigo),
+                  const CircularProgressIndicator(
+                      color: AppColors.textSecondary),
                 const SizedBox(height: 24),
                 Semantics(
                   header: true,

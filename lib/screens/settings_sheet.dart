@@ -317,7 +317,6 @@ class _SettingsSheetState extends State<SettingsSheet>
                   _SettingAction(
                     icon: Icons.download_rounded,
                     label: '下载管理',
-                    detail: '查看下载进度、重试与释放空间',
                     onTap: () =>
                         unawaited(DownloadManagementSheet.show(context)),
                   ),
@@ -340,14 +339,12 @@ class _SettingsSheetState extends State<SettingsSheet>
                   _SettingAction(
                     icon: Icons.ios_share_rounded,
                     label: '导出资料库',
-                    detail: '复制在线歌曲和歌单到剪贴板',
                     busy: _operation == _SettingsOperation.export,
                     onTap: available ? _export : null,
                   ),
                   _SettingAction(
                     icon: Icons.content_paste_go_rounded,
                     label: '导入资料库',
-                    detail: '从剪贴板导入并下载歌曲',
                     busy: _operation == _SettingsOperation.import,
                     onTap: available ? _import : null,
                   ),
@@ -414,15 +411,7 @@ class _SettingsGroup extends StatelessWidget {
                     )),
               ),
             ),
-          Material(
-            color: AppColors.surfaceRaised,
-            clipBehavior: Clip.antiAlias,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(AppRadius.lg),
-              side: const BorderSide(color: AppColors.hairline),
-            ),
-            child: Column(children: children),
-          ),
+          ...children,
         ],
       ),
     );
@@ -436,7 +425,7 @@ class _SettingsIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Icon(icon, color: AppColors.indigo, size: 22);
+    return Icon(icon, color: AppColors.textMuted, size: 22);
   }
 }
 
@@ -561,7 +550,7 @@ class _AppVolume extends StatelessWidget {
                 Text(
                   _label(db),
                   style: AppTypography.bodyMedium.copyWith(
-                    color: AppColors.indigo,
+                    color: AppColors.textPrimary,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
@@ -570,9 +559,9 @@ class _AppVolume extends StatelessWidget {
             SliderTheme(
               data: SliderTheme.of(context).copyWith(
                 trackHeight: 3,
-                activeTrackColor: AppColors.indigo,
+                activeTrackColor: AppColors.textPrimary,
                 inactiveTrackColor: AppColors.white24,
-                thumbColor: AppColors.indigo,
+                thumbColor: AppColors.textPrimary,
                 overlayColor: AppColors.white12,
                 tickMarkShape: SliderTickMarkShape.noTickMark,
                 showValueIndicator: ShowValueIndicator.never,

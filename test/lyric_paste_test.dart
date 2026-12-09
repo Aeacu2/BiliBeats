@@ -40,7 +40,7 @@ void main() {
     await settle(tester);
 
     // Show lyrics, then open the lyrics sheet for A.
-    await tester.tap(find.byTooltip('歌词'));
+    await tester.tap(find.widgetWithText(TextButton, '歌词'));
     await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.byTooltip('歌词选项'));
     await tester.pump(const Duration(milliseconds: 500));
@@ -94,7 +94,7 @@ void main() {
         )
         .ignore();
     await settle(tester);
-    await tester.tap(find.byTooltip('歌词'));
+    await tester.tap(find.widgetWithText(TextButton, '歌词'));
     await tester.pump(const Duration(milliseconds: 500));
     await tester.drag(find.text('shortcut 1'), const Offset(0, -200));
     await tester.pump();
@@ -128,7 +128,7 @@ void main() {
     await settle(tester);
     expect(AppServices.instance.lyrics.state.value.status, LyricsStatus.ready);
 
-    await tester.tap(find.byTooltip('歌词'));
+    await tester.tap(find.widgetWithText(TextButton, '歌词'));
     await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.byTooltip('歌词选项'));
     await tester.pump(const Duration(milliseconds: 500));

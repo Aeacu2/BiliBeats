@@ -203,7 +203,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
           IconButton(
             tooltip: '添加歌曲',
             onPressed: () => _addSongs(playlist),
-            icon: const Icon(Icons.add_rounded, color: AppColors.indigo),
+            icon: const Icon(Icons.add_rounded, color: AppColors.textSecondary),
           ),
         if (!_editing && (!_isFavorites || tracks.isNotEmpty))
           IconButton(

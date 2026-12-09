@@ -7,6 +7,8 @@ import '../models/video_hints.dart';
 import 'bili_http.dart';
 import 'lyric_library.dart';
 
+typedef AlbumCover = ({String url, String title, String artist});
+
 /// What [LyricsEngine.identify] concluded about a video.
 class SongIdentity {
   final String title;
@@ -1779,17 +1781,76 @@ class LyricsEngine {
       final first = songs.first;
       final album = first is Map ? first['album'] : null;
       final url = album is Map ? album['picUrl'] : null;
-      if (url is! String || url.isEmpty) return null;
-      // NetEase serves one stock image for albums without artwork.
-      if (url.contains('UeTuwE7pvjBpypWLudqukA') || url.endsWith('/0.jpg')) {
-        return null;
-      }
-      return secureUrl(url);
+      return _albumImage(url);
     } catch (e) {
       debugPrint('NetEase cover lookup error: $e');
       _recordFailure();
       return null;
     }
+  }
+
+  static String? _albumImage(Object? url) {
+    if (url is! String ||
+        url.contains('UeTuwE7pvjBpypWLudqukA') ||
+        url.endsWith('/0.jpg')) {
+      return null;
+    }
+    final https = secureUrl(url);
+    final uri = Uri.tryParse(https);
+    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty
+        ? https
+        : null;
+  }
+
+  /// Similar song titles with album art for manual selection. Null means
+  /// the catalogue could not be reached.
+  static Future<List<AlbumCover>?> searchAlbumCovers(
+    String title, {
+    String artist = '',
+  }) async {
+    if (title.trim().isEmpty) return const [];
+    Future<List<Map>?> search(String query) async {
+      final body = await _httpGet(
+        'https://music.163.com/api/cloudsearch/pc'
+        '?s=${Uri.encodeComponent(query)}&type=1&limit=15',
+        headers: {'Referer': 'https://music.163.com'},
+      );
+      return _netEaseResults(body, 'songs');
+    }
+
+    final results = await Future.wait([
+      if (artist.trim().isNotEmpty) search('$artist $title'),
+      search(title),
+    ]);
+    if (results.every((songs) => songs == null)) return null;
+    final seen = <String>{};
+    final covers = <AlbumCover>[];
+    for (final songs in results.nonNulls) {
+      for (final song in songs) {
+        final name = song['name'];
+        if (name is! String ||
+            !isTitleMatching(name.replaceAll(parenSubtitle, ''), title)) {
+          continue;
+        }
+        final album = song['al'];
+        final url = album is Map ? _albumImage(album['picUrl']) : null;
+        if (url == null || !seen.add(Uri.parse(url).path)) continue;
+        final artists = song['ar'];
+        covers.add((
+          title: name,
+          artist: artists is List
+              ? artists
+                  .whereType<Map>()
+                  .map((a) => a['name'])
+                  .whereType<String>()
+                  .join('、')
+              : '',
+          url: url,
+        ));
+        if (covers.length == 5) return covers;
+      }
+    }
+    return covers;
   }
 
   /// [identify] as a `{songTitle, artist}` map, falling back to the offline

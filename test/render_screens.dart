@@ -18,6 +18,7 @@ import 'package:bilibeats/models/track.dart';
 import 'package:bilibeats/screens/now_playing_page.dart';
 import 'package:bilibeats/services/audio_player_handler.dart';
 import 'package:bilibeats/services/database_service.dart';
+import 'package:bilibeats/services/lyrics_engine.dart';
 import 'package:bilibeats/state/library_controller.dart';
 import 'package:bilibeats/theme/app_theme.dart';
 import 'package:flutter/material.dart';
@@ -245,6 +246,37 @@ void main({bool accountOnly = false}) {
         home: const NowPlayingPage(),
       ));
       await shot(tester, 'player');
+      BilibiliSdk.requestWith = (url, {cookies}) async => jsonEncode({
+            'code': 0,
+            'data': {
+              'bvid': tracks.first.bvid,
+              'title': tracks.first.title,
+              'pic': tracks.first.coverUrl,
+            },
+          });
+      LyricsEngine.httpCache = (url, fetch) async => jsonEncode({
+            'code': 200,
+            'result': {
+              'songs': [
+                {
+                  'name': '大鱼',
+                  'al': {'picUrl': 'https://p1.music.126.net/preview.jpg'},
+                  'ar': [
+                    {'name': '周深'},
+                  ],
+                },
+              ],
+            },
+          });
+      try {
+        await tester.tap(find.byTooltip('封面选项'));
+        await shot(tester, 'player_cover_options');
+        Navigator.of(tester.element(find.text('封面选项'))).pop();
+        await settle(tester);
+      } finally {
+        BilibiliSdk.requestWith = null;
+        LyricsEngine.httpCache = null;
+      }
       await tester.tap(find.byTooltip('更多'));
       await shot(tester, 'player_more');
       await tester.tapAt(const Offset(195, 60));
@@ -259,7 +291,7 @@ void main({bool accountOnly = false}) {
       await shot(tester, 'player_trim');
       await tester.tapAt(const Offset(195, 60));
       await settle(tester);
-      await tester.tap(find.byTooltip('歌词'));
+      await tester.tap(find.widgetWithText(TextButton, '歌词'));
       await shot(tester, 'player_lyrics');
       await finish(tester, handler);
     });

@@ -359,6 +359,9 @@ Map<String, dynamic> trackMapForTransfer(Track t) {
     ..remove('audioUrl') // signed for one device and one hour
     ..remove('loudness'); // measured again with the download
   // Artwork picked on this device is a path that exists only here.
-  if (!t.coverUrl.startsWith('http')) map.remove('coverUrl');
+  if (!t.coverUrl.startsWith('http')) {
+    map.remove('coverUrl');
+    map.remove('coverEdited');
+  }
   return map;
 }

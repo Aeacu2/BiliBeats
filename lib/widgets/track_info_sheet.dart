@@ -2,16 +2,15 @@ import 'package:flutter/material.dart';
 
 import '../app/app_services.dart';
 import '../models/track.dart';
-import '../services/bilibili_sdk.dart';
 import '../services/database_service.dart';
 import '../services/lyrics_engine.dart';
 import '../services/track_credit.dart';
 import '../services/track_naming.dart';
 import '../theme/app_theme.dart';
 import '../theme/haptics.dart';
-import '../utils/cover_picker.dart';
 import 'cached_cover_image.dart';
 import 'sheet.dart';
+import 'track_cover_sheet.dart';
 
 /// Edits a song's name, artist and cover.
 ///
@@ -40,6 +39,7 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
       TextEditingController(text: TrackCredit.artistOf(widget.track));
   late String _cover = widget.track.coverUrl;
 
+  bool _coverPicked = false;
   bool _identifying = false;
   bool _pickingCover = false;
   bool _saving = false;
@@ -56,21 +56,6 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
     super.dispose();
   }
 
-  Future<void> _pickCover(int token) async {
-    final path = await pickCoverImage('cover');
-    if (path != null && mounted && token == _opToken) {
-      setState(() => _cover = path);
-    }
-  }
-
-  /// Whether [url] is a Bilibili image: the video's own cover.
-  static bool _fromBilibili(String url) {
-    final host = Uri.tryParse(url)?.host ?? '';
-    return host.contains('hdslb.com') || host.contains('biliimg.com');
-  }
-
-  /// A cover that is not the video's own (release artwork, a picked image)
-  /// can also be put back to the video's.
   Future<void> _changeCover() async {
     if (_busy) return;
     final token = ++_opToken;
@@ -79,50 +64,14 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
       _notice = null;
     });
     try {
-      final track = widget.track;
-      if (track.isLocal || track.bvid.isEmpty || _fromBilibili(_cover)) {
-        await _pickCover(token);
-        return;
-      }
-      Haptics.selection();
-      final useVideo = await showAppSheet<bool>(
+      final chosen = await TrackCoverSheet.pick(
         context,
-        builder: (sheet) => Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SheetAction(
-              icon: Icons.photo_library_outlined,
-              label: '从相册选择',
-              onTap: () => Navigator.pop(sheet, false),
-            ),
-            SheetAction(
-              icon: Icons.smart_display_outlined,
-              label: '使用视频封面',
-              onTap: () => Navigator.pop(sheet, true),
-            ),
-          ],
-        ),
+        widget.track.copyWith(coverUrl: _cover),
       );
-      if (useVideo == null || !mounted || token != _opToken) return;
-      if (!useVideo) {
-        await _pickCover(token);
-        return;
-      }
-      var cover = '';
-      try {
-        cover = (await BilibiliSdk.fetchVideoHints(track.bvid, cid: track.cid))
-            .cover;
-      } catch (error) {
-        debugPrint('Video cover lookup failed: $error');
-      }
-      if (!mounted || token != _opToken) return;
-      if (cover.isEmpty) {
-        setState(() => _notice = '没有取到视频封面');
-        return;
-      }
+      if (chosen == null || !mounted || token != _opToken) return;
       setState(() {
-        _cover = cover;
-        _notice = null;
+        _cover = chosen;
+        _coverPicked = true;
       });
     } finally {
       if (mounted && token == _opToken) {
@@ -157,7 +106,9 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
     _title.text = found.title;
     _artist.text = found.artist;
     final cover = found.coverUrl;
-    if (cover != null) setState(() => _cover = cover);
+    if (cover != null && !_coverPicked && !widget.track.coverEdited) {
+      setState(() => _cover = cover);
+    }
   }
 
   Future<void> _save() async {
@@ -169,9 +120,9 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
     }
     final artist = _artist.text.trim();
     final track = widget.track;
-    if (title == track.title &&
-        artist == TrackCredit.artistOf(track) &&
-        _cover == track.coverUrl) {
+    final coverOnly =
+        title == track.title && artist == TrackCredit.artistOf(track);
+    if (coverOnly && _cover == track.coverUrl && !_coverPicked) {
       Navigator.pop(context);
       return;
     }
@@ -183,27 +134,22 @@ class _TrackInfoSheetState extends State<TrackInfoSheet> {
     });
     // A new cover alone does not make the video title the listener's own
     // name for the song: it stays open to automatic matching.
-    final coverOnly = !track.isNamed &&
-        title == track.title &&
-        artist == TrackCredit.artistOf(track);
     try {
-      final latest = coverOnly
-          ? (await DatabaseService.downloadedTrack(track.id)) ?? track
-          : track;
-      if (!mounted || token != _opToken) return;
       final updated = coverOnly
-          ? latest.copyWith(coverUrl: _cover)
-          : track.copyWith(
-              title: title,
-              uploader: artist.isEmpty ? TrackCredit.artistOf(track) : artist,
-              coverUrl: _cover,
-              named: true,
-              partName: track.partTitle,
-              // The listener's own answer: the matcher never revisits it.
-              matcher: 0,
-              rawUploader: track.isNamed ? null : track.uploader,
+          ? await DatabaseService.setTrackCover(track, _cover)
+          : await DatabaseService.updateTrackMetadata(
+              track.copyWith(
+                title: title,
+                uploader: artist.isEmpty ? TrackCredit.artistOf(track) : artist,
+                coverUrl: _cover,
+                named: true,
+                partName: track.partTitle,
+                // The listener's own answer: the matcher never revisits it.
+                matcher: 0,
+                rawUploader: track.isNamed ? null : track.uploader,
+              ),
+              editCover: _coverPicked,
             );
-      await DatabaseService.updateTrackMetadata(updated);
       AppServices.instance.handler.updateTrackMetadata(updated);
       if (mounted && token == _opToken) Navigator.pop(context);
     } catch (error, stack) {

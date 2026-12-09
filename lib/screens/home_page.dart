@@ -22,9 +22,8 @@ import '../services/prefs.dart';
 
 /// Home: your music.
 ///
-/// What you played lately across the top, then the library through one of
-/// three lenses — 歌曲, 歌单, 歌手 — switched in place by a full-width
-/// switch that stays pinned under the search bar. Each lens carries its own
+/// The library switch stays pinned under the search bar. In 歌曲, recent
+/// plays sit above the downloaded songs. Each lens carries its own
 /// actions inside its content (play / shuffle / sort above the songs, a
 /// 新建 tile among the playlists), so the switch looks the same in all
 /// three. Finding and downloading new music lives in the search bar above.
@@ -112,8 +111,6 @@ class _HomePageState extends State<HomePage>
                   },
                 ),
               ),
-            if (_library.recent.isNotEmpty)
-              SliverToBoxAdapter(child: _RecentRail(tracks: _library.recent)),
             SliverPersistentHeader(
               pinned: true,
               delegate: _LensBar(lens: _lens, onSelect: _select),
@@ -136,21 +133,31 @@ class _HomePageState extends State<HomePage>
         if (songs.isEmpty) {
           return [
             SliverToBoxAdapter(
-              child: _library.loaded
-                  ? _EmptyLibrary(onSearch: widget.onSearch)
-                  : const EmptyState(
+              child: !_library.loaded
+                  ? const EmptyState(
                       icon: Icons.library_music_outlined,
                       title: '正在读取资料库…',
+                    )
+                  : EmptyState(
+                      icon: Icons.library_music_outlined,
+                      title: '还没有歌曲',
+                      action: TextButton(
+                        onPressed: widget.onSearch,
+                        child: const Text('搜索并下载',
+                            style: TextStyle(color: AppColors.accent)),
+                      ),
                     ),
             ),
           ];
         }
         return [
+          if (_library.recent.isNotEmpty)
+            SliverToBoxAdapter(child: _RecentRail(tracks: _library.recent)),
           SliverToBoxAdapter(
             child: _SongActions(library: _library, songs: songs),
           ),
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+            padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
             sliver: SliverFixedExtentList.builder(
               itemExtent: SongTile.extentOf(context),
               itemCount: songs.length,
@@ -168,19 +175,12 @@ class _HomePageState extends State<HomePage>
 
       case _Lens.playlists:
         final playlists = _library.playlists;
-        // Keep creation near the top even after the library grows.
         final createAt = playlists.isEmpty ? 0 : 1;
         return [
-          SliverToBoxAdapter(
-            child: _CollectionLabel(
-              title: '我的歌单',
-              count: '${playlists.length} 个',
-            ),
-          ),
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
             sliver: _collectionGrid(
-              maxWidth: 160,
+              maxWidth: 220,
               gap: 16,
               rowGap: 18,
               aspectRatio: 0.76,
@@ -209,10 +209,6 @@ class _HomePageState extends State<HomePage>
           ];
         }
         return [
-          SliverToBoxAdapter(
-            child:
-                _CollectionLabel(title: '我的歌手', count: '${artists.length} 位'),
-          ),
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
             sliver: _collectionGrid(
@@ -272,10 +268,10 @@ class _LensBar extends SliverPersistentHeaderDelegate {
 
   _LensBar({required this.lens, required this.onSelect});
 
-  static const _tabs = {
-    _Lens.songs: ('歌曲', Icons.music_note_rounded),
-    _Lens.playlists: ('歌单', Icons.queue_music_rounded),
-    _Lens.artists: ('歌手', Icons.person_outline_rounded),
+  static const _labels = {
+    _Lens.songs: '歌曲',
+    _Lens.playlists: '歌单',
+    _Lens.artists: '歌手',
   };
 
   static const double _height = 48;
@@ -313,9 +309,8 @@ class _LensBar extends SliverPersistentHeaderDelegate {
                     padding: const EdgeInsets.all(4),
                     child: DecoratedBox(
                       decoration: BoxDecoration(
-                        color: AppColors.indigoSurface,
+                        color: AppColors.white12,
                         borderRadius: BorderRadius.circular(AppRadius.pill),
-                        border: Border.all(color: AppColors.hairlineStrong),
                       ),
                     ),
                   ),
@@ -323,11 +318,10 @@ class _LensBar extends SliverPersistentHeaderDelegate {
               ),
               Row(
                 children: [
-                  for (final entry in _tabs.entries)
+                  for (final entry in _labels.entries)
                     Expanded(
                       child: _LensLabel(
-                        label: entry.value.$1,
-                        icon: entry.value.$2,
+                        label: entry.value,
                         selected: entry.key == lens,
                         onTap: () => onSelect(entry.key),
                       ),
@@ -384,13 +378,11 @@ class _InsetPillBorder extends StadiumBorder {
 
 class _LensLabel extends StatelessWidget {
   final String label;
-  final IconData icon;
   final bool selected;
   final VoidCallback onTap;
 
   const _LensLabel({
     required this.label,
-    required this.icon,
     required this.selected,
     required this.onTap,
   });
@@ -411,50 +403,16 @@ class _LensLabel extends StatelessWidget {
               curve: AppMotion.standard,
               style: DefaultTextStyle.of(context).style.merge(
                     AppTypography.headline.copyWith(
-                      fontSize: 14,
-                      color: selected ? AppColors.indigo : AppColors.textMuted,
+                      fontSize: 16,
+                      color: selected
+                          ? AppColors.textPrimary
+                          : AppColors.textMuted,
                     ),
                   ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (MediaQuery.textScalerOf(context).scale(14) <= 18) ...[
-                    Icon(icon,
-                        size: 17,
-                        color:
-                            selected ? AppColors.indigo : AppColors.textMuted),
-                    const SizedBox(width: 6),
-                  ],
-                  Flexible(child: Text(label, maxLines: 1)),
-                ],
-              ),
+              child: Text(label, maxLines: 1),
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _CollectionLabel extends StatelessWidget {
-  final String title;
-  final String count;
-
-  const _CollectionLabel({required this.title, required this.count});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-      child: Wrap(
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 10,
-        runSpacing: 4,
-        children: [
-          Semantics(
-              header: true, child: Text(title, style: AppTypography.section)),
-          Text(count, style: AppTypography.caption),
-        ],
       ),
     );
   }
@@ -469,62 +427,42 @@ class _SongActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final selectedSort = _SortButton._options.firstWhere(
-      (option) => option.$1 == library.sort,
-    );
-    final heading = Semantics(
-      header: true,
-      child: Text('已下载 · ${songs.length} 首', style: AppTypography.section),
-    );
-    final sortLabel = ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 98),
-      child: Text(selectedSort.$3,
-          textAlign: TextAlign.end, style: AppTypography.caption),
-    );
-    final sortButton = _SortButton(library: library);
-    final buttons = Row(
-      children: [
-        Expanded(
-          child: PrimaryButton(
-            icon: Icons.play_arrow_rounded,
-            label: '播放',
-            onPressed: () => playCollection(songs),
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: PrimaryButton(
-            icon: Icons.shuffle_rounded,
-            label: '随机',
-            secondary: true,
-            onPressed: () => playCollection(songs, shuffle: true),
-          ),
-        ),
-      ],
-    );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 14, 8),
-      child: LayoutBuilder(builder: (context, constraints) {
-        final inline = constraints.maxWidth >= 600 &&
-            MediaQuery.textScalerOf(context).scale(15) <= 20;
-        if (inline) {
-          return Row(
-            children: [
-              Expanded(child: heading),
-              SizedBox(width: 250, child: buttons),
-              const SizedBox(width: 24),
-              sortLabel,
-              sortButton,
-            ],
-          );
-        }
-        return Column(
-          children: [
-            Row(children: [Expanded(child: heading), sortLabel, sortButton]),
-            Padding(padding: const EdgeInsets.only(right: 6), child: buttons),
-          ],
-        );
-      }),
+      padding: const EdgeInsets.fromLTRB(20, 2, 8, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 400),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: PrimaryButton(
+                        icon: Icons.play_arrow_rounded,
+                        label: '播放',
+                        onPressed: () => playCollection(songs),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: PrimaryButton(
+                        icon: Icons.shuffle_rounded,
+                        label: '随机',
+                        secondary: true,
+                        onPressed: () => playCollection(songs, shuffle: true),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 2),
+          _SortButton(library: library),
+        ],
+      ),
     );
   }
 }
@@ -585,212 +523,52 @@ class _SortButton extends StatelessWidget {
   }
 }
 
-/// The latest listen leads a horizontal row of recent tracks.
+/// Covers of what was played lately; tap one to play it again.
 class _RecentRail extends StatelessWidget {
   final List<Track> tracks;
 
   const _RecentRail({required this.tracks});
 
-  static const double _size = 92;
+  static const double _size = 96;
 
   @override
   Widget build(BuildContext context) {
-    final scaler = MediaQuery.textScalerOf(context);
-    final height = math.max(
-      _size + 12 + scaler.scale(13) * 1.3,
-      28 + scaler.scale(17) * 1.25 + scaler.scale(13) * 1.3 + 8,
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 6, 20, 12),
-          child: Semantics(
-            header: true,
-            child: const Text('最近听过', style: AppTypography.section),
-          ),
-        ),
-        SizedBox(
-          height: height,
-          child: LayoutBuilder(builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            final leadWidth = tracks.length == 1
-                ? math.min(width - 40, 410.0)
-                : (width * .72).clamp(192.0, 340.0);
-            return ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              scrollDirection: Axis.horizontal,
-              itemCount: math.min(tracks.length, 12),
-              separatorBuilder: (_, __) => const SizedBox(width: 14),
-              itemBuilder: (context, index) {
-                final track = tracks[index];
-                if (index == 0) {
-                  return SizedBox(
-                    width: leadWidth,
-                    child: _RecentLead(track: track),
-                  );
-                }
-                return SizedBox(
-                  width: _size,
-                  child: _MediaCard(
-                    onTap: () => openTrack(context, track),
-                    artwork: CachedCoverImage(
-                      url: track.coverUrl,
-                      width: _size,
-                      height: _size,
-                    ),
-                    labels: [
-                      Text(
-                        track.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTypography.caption.copyWith(
-                          fontSize: 13,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              },
-            );
-          }),
-        ),
-        const SizedBox(height: 12),
-      ],
-    );
-  }
-}
-
-class _RecentLead extends StatelessWidget {
-  final Track track;
-
-  const _RecentLead({required this.track});
-
-  @override
-  Widget build(BuildContext context) {
-    final artist = LibraryController.artistOf(track);
-    void play() => openTrack(context, track);
+    final count = tracks.length > 12 ? 12 : tracks.length;
     return Semantics(
-      button: true,
-      label: '再次播放：${track.title}，$artist',
-      onTap: play,
-      child: ExcludeSemantics(
-        child: Material(
-          color: AppColors.backgroundElevated,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppRadius.lg),
-            side: const BorderSide(color: AppColors.hairlineStrong),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Ink(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [AppColors.indigoSurface, AppColors.backgroundElevated],
-              ),
-            ),
-            child: InkWell(
-              onTap: play,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Row(
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(AppRadius.md),
-                      child: CachedCoverImage(
-                        url: track.coverUrl,
-                        width: 76,
-                        height: 76,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(track.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTypography.headline),
-                          const SizedBox(height: 4),
-                          Text(artist,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style:
-                                  AppTypography.caption.copyWith(fontSize: 13)),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    const DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: AppColors.indigo,
-                        shape: BoxShape.circle,
-                      ),
-                      child: SizedBox.square(
-                        dimension: 36,
-                        child: Icon(Icons.play_arrow_rounded,
-                            color: AppColors.background, size: 23),
-                      ),
-                    ),
-                  ],
+      container: true,
+      label: '最近播放',
+      child: SizedBox(
+        height: _size + 24 + MediaQuery.textScalerOf(context).scale(13) * 1.3,
+        child: ListView.separated(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+          scrollDirection: Axis.horizontal,
+          itemCount: count,
+          separatorBuilder: (_, __) => const SizedBox(width: 12),
+          itemBuilder: (context, index) {
+            final track = tracks[index];
+            return SizedBox(
+              width: _size,
+              child: _MediaCard(
+                onTap: () => openTrack(context, track),
+                artwork: CachedCoverImage(
+                  url: track.coverUrl,
+                  width: _size,
+                  height: _size,
                 ),
+                labels: [
+                  Text(
+                    track.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.caption.copyWith(
+                      fontSize: 13,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ],
               ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _EmptyLibrary extends StatelessWidget {
-  final VoidCallback onSearch;
-
-  const _EmptyLibrary({required this.onSearch});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [AppColors.indigoSurface, AppColors.backgroundElevated],
-          ),
-          borderRadius: BorderRadius.circular(AppRadius.lg),
-          border: Border.all(color: AppColors.hairline),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Icon(Icons.library_music_outlined,
-                  size: 32, color: AppColors.indigo),
-              const SizedBox(height: 16),
-              const Text('还没有歌曲', style: AppTypography.titleLarge),
-              const SizedBox(height: 8),
-              const Text('在 B 站找到想听的音乐，下载后可离线播放。',
-                  style: AppTypography.bodyMedium),
-              const SizedBox(height: 20),
-              FilledButton.icon(
-                onPressed: onSearch,
-                icon: const Icon(Icons.search_rounded, size: 20),
-                label: const Text('搜索并下载'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.indigo,
-                  foregroundColor: AppColors.background,
-                  minimumSize: const Size(48, 48),
-                ),
-              ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
@@ -950,7 +728,7 @@ class _PlaylistCard extends StatelessWidget {
   }
 }
 
-/// A gallery tile for making a playlist.
+/// The last tile among the playlists: make another.
 class _NewPlaylistCard extends StatelessWidget {
   const _NewPlaylistCard();
 
@@ -962,12 +740,12 @@ class _NewPlaylistCard extends StatelessWidget {
         onTap: () => createAndOpenPlaylist(context),
         artwork: DecoratedBox(
           decoration: BoxDecoration(
-            color: AppColors.indigoSurface,
             borderRadius: BorderRadius.circular(AppRadius.md),
             border: Border.all(color: AppColors.hairlineStrong),
           ),
           child: const Center(
-            child: Icon(Icons.add_rounded, size: 36, color: AppColors.indigo),
+            child:
+                Icon(Icons.add_rounded, size: 36, color: AppColors.textMuted),
           ),
         ),
         labels: [

@@ -82,18 +82,16 @@ class MiniPlayer extends StatelessWidget {
                         ),
                       ],
                     ),
-                    child: Material(
-                      color: AppColors.surfaceRaised,
-                      shape: const RoundedRectangleBorder(
-                        borderRadius: cardRadius,
-                        side: BorderSide(color: AppColors.hairlineStrong),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: SizedBox(
-                        height: _height + (extra > 0 ? extra : 0),
-                        child: track == null
-                            ? _preparingOnly(preparing!)
-                            : _active(context, track, preparing),
+                    child: ClipRRect(
+                      borderRadius: cardRadius,
+                      child: Material(
+                        color: AppColors.fieldFill,
+                        child: SizedBox(
+                          height: _height + (extra > 0 ? extra : 0),
+                          child: track == null
+                              ? _preparingOnly(preparing!)
+                              : _active(context, track, preparing),
+                        ),
                       ),
                     ),
                   ),
@@ -130,7 +128,7 @@ class MiniPlayer extends StatelessWidget {
           width: 10,
           height: 10,
           child: CircularProgressIndicator(
-              strokeWidth: 1.5, color: AppColors.indigo),
+              strokeWidth: 1.5, color: AppColors.textSecondary),
         ),
         const SizedBox(width: 7),
         Expanded(
@@ -215,7 +213,7 @@ class MiniPlayer extends StatelessWidget {
                                           preparing,
                                           AppTypography.caption.copyWith(
                                             fontSize: 13,
-                                            color: AppColors.indigo,
+                                            color: AppColors.textSecondary,
                                           ),
                                         )
                                       : Text(
@@ -238,7 +236,6 @@ class MiniPlayer extends StatelessWidget {
             ),
             _button(
               tooltip: playing ? '暂停' : '播放',
-              primary: true,
               icon: AnimatedSwitcher(
                 duration: AppMotion.durationOf(context, AppMotion.instant),
                 transitionBuilder: (child, animation) =>
@@ -246,8 +243,8 @@ class MiniPlayer extends StatelessWidget {
                 child: Icon(
                   playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
                   key: ValueKey(playing),
-                  size: 28,
-                  color: AppColors.background,
+                  size: 34,
+                  color: AppColors.textPrimary,
                 ),
               ),
               onPressed: () {
@@ -287,7 +284,6 @@ class MiniPlayer extends StatelessWidget {
     required String tooltip,
     required Widget icon,
     required VoidCallback onPressed,
-    bool primary = false,
   }) {
     return SizedBox(
       width: 52,
@@ -296,18 +292,7 @@ class MiniPlayer extends StatelessWidget {
         tooltip: tooltip,
         padding: EdgeInsets.zero,
         onPressed: onPressed,
-        icon: primary
-            ? DecoratedBox(
-                decoration: const BoxDecoration(
-                  color: AppColors.indigo,
-                  shape: BoxShape.circle,
-                ),
-                child: SizedBox.square(
-                  dimension: 40,
-                  child: Center(child: icon),
-                ),
-              )
-            : icon,
+        icon: icon,
       ),
     );
   }
@@ -384,7 +369,7 @@ class _ProgressState extends State<_Progress> {
                   FractionallySizedBox(
                     alignment: Alignment.centerLeft,
                     widthFactor: fraction,
-                    child: const ColoredBox(color: AppColors.indigo),
+                    child: const ColoredBox(color: AppColors.textSecondary),
                   ),
                 ],
               ),

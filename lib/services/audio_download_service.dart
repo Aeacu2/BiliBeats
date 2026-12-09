@@ -819,6 +819,7 @@ class AudioDownloadService {
               stored.uploader != track.uploader ||
               stored.named != track.named ||
               stored.coverUrl != track.coverUrl ||
+              stored.coverEdited != track.coverEdited ||
               stored.matcher != track.matcher ||
               stored.rawUploader != track.rawUploader)) {
         await saveTrackMetadata(stored, force: true);

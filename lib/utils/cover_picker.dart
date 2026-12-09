@@ -6,7 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 /// Lets the user pick an image and copies it into the app's cover folder.
 /// Returns the saved path, or null when nothing was picked.
-Future<String?> pickCoverImage(String prefix) async {
+Future<String?> pickCoverImage(String prefix, {VoidCallback? onError}) async {
   try {
     // A cover is never shown larger than the screen; a 12 MP original
     // would be decoded whole for the lock screen on every track change.
@@ -26,11 +26,12 @@ Future<String?> pickCoverImage(String prefix) async {
         : '';
     final ext = rawExt.isEmpty ? 'jpg' : rawExt;
     final saved = File(
-        '${dir.path}/${prefix}_${DateTime.now().millisecondsSinceEpoch}.$ext');
+        '${dir.path}/${prefix}_${DateTime.now().microsecondsSinceEpoch}.$ext');
     await File(image.path).copy(saved.path);
     return saved.path;
   } catch (e) {
     debugPrint('Cover pick failed: $e');
+    onError?.call();
     return null;
   }
 }

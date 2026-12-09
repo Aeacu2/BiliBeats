@@ -210,13 +210,6 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
         Expanded(
           child: CustomScrollView(
             slivers: [
-              if (offline.isNotEmpty)
-                SliverToBoxAdapter(
-                  child: _StorageSummary(
-                    count: offline.length,
-                    size: _sizes.isNotEmpty ? formatBytes(totalBytes) : '—',
-                  ),
-                ),
               if (queue.pending > 0)
                 SliverToBoxAdapter(
                     child: _ImportQueueCard(
@@ -257,6 +250,7 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
                   '离线歌曲',
                   offline.length,
                   (context, index) => _offlineRow(offline[index]),
+                  detail: _sizes.isEmpty ? null : formatBytes(totalBytes),
                   trailing: PopupMenuButton<_DownloadOrder>(
                     tooltip: '离线歌曲排序',
                     initialValue: _order,
@@ -304,7 +298,7 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
   }
 
   Widget _section(String title, int count, IndexedWidgetBuilder builder,
-      {Widget? trailing}) {
+      {String? detail, Widget? trailing}) {
     return SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       sliver: SliverMainAxisGroup(
@@ -317,8 +311,10 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
                   Expanded(
                     child: Semantics(
                       header: true,
-                      child: Text('$title · $count',
-                          style: AppTypography.headline),
+                      child: Text(
+                        '$title · $count${detail == null ? '' : ' · $detail'}',
+                        style: AppTypography.headline,
+                      ),
                     ),
                   ),
                   if (trailing != null) trailing,
@@ -377,7 +373,6 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
           _icon(
             tooltip: '重试',
             icon: Icons.refresh_rounded,
-            color: AppColors.indigo,
             onPressed: () {
               Haptics.light();
               if (ImportDownloadQueue.contains(track.id)) {
@@ -429,7 +424,6 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
     required String tooltip,
     required IconData icon,
     required VoidCallback onPressed,
-    Color color = AppColors.textSecondary,
   }) {
     return SizedBox.square(
       dimension: 48,
@@ -437,57 +431,7 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
         tooltip: tooltip,
         padding: EdgeInsets.zero,
         onPressed: onPressed,
-        icon: Icon(icon, color: color, size: 21),
-      ),
-    );
-  }
-}
-
-class _StorageSummary extends StatelessWidget {
-  const _StorageSummary({required this.count, required this.size});
-
-  final int count;
-  final String size;
-
-  @override
-  Widget build(BuildContext context) {
-    return _DownloadCard(
-      child: Row(
-        children: [
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: AppColors.indigoSurface,
-              borderRadius: BorderRadius.circular(AppRadius.md),
-            ),
-            child: const Padding(
-              padding: EdgeInsets.all(10),
-              child: Icon(Icons.storage_rounded,
-                  color: AppColors.indigo, size: 22),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('离线存储', style: AppTypography.headline),
-                const SizedBox(height: 3),
-                Text('$count 首歌曲', style: AppTypography.caption),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              size,
-              textAlign: TextAlign.end,
-              style: AppTypography.headline.copyWith(
-                color: AppColors.indigo,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ),
-        ],
+        icon: Icon(icon, color: AppColors.textSecondary, size: 21),
       ),
     );
   }
@@ -501,14 +445,16 @@ class _ImportQueueCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final queueAction = TextButton.styleFrom(foregroundColor: AppColors.indigo);
+    final queueAction =
+        TextButton.styleFrom(foregroundColor: AppColors.textSecondary);
     final title = queue.paused
         ? '导入已暂停'
         : queue.failed == queue.pending
             ? '导入等待重试'
             : '正在导入资料库';
     final progress = '${queue.completed}/${queue.total} 首已完成';
-    return _DownloadCard(
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -522,7 +468,7 @@ class _ImportQueueCard extends StatelessWidget {
           const SizedBox(height: 12),
           LinearProgressIndicator(
             value: queue.completed / queue.total,
-            color: AppColors.indigo,
+            color: AppColors.textSecondary,
             backgroundColor: AppColors.white12,
             borderRadius: BorderRadius.circular(AppRadius.pill),
             semanticsLabel: '资料库导入进度',
@@ -558,26 +504,6 @@ class _ImportQueueCard extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _DownloadCard extends StatelessWidget {
-  const _DownloadCard({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 6, 16, 4),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceRaised,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        border: Border.all(color: AppColors.hairline),
-      ),
-      child: child,
     );
   }
 }

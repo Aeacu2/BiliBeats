@@ -48,19 +48,19 @@ class ArtworkBackdrop extends StatelessWidget {
                     ),
                   ),
           ),
-          // The cover remains visible as color while the interface has a
-          // stable, dark background independent of the source image.
+          // Keeps text legible over any cover, and lands on the app's black
+          // where the controls sit.
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  Color(0xD8121123),
-                  Color(0xBC121123),
-                  AppColors.background,
+                  Color(0x8C08080A),
+                  Color(0xB308080A),
+                  Color(0xF208080A),
                 ],
-                stops: [0.0, 0.36, 1.0],
+                stops: [0.0, 0.5, 1.0],
               ),
             ),
           ),
