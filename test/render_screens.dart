@@ -228,9 +228,20 @@ void main({bool accountOnly = false}) {
       await shot(tester, 'home_artists');
       await tester.tap(find.byTooltip('设置'));
       await shot(tester, 'settings');
+      final backup = find.text('资料库备份');
+      if (backup.evaluate().isNotEmpty) {
+        await tester.tap(backup);
+        await shot(tester, 'library_backup');
+        Navigator.of(tester.element(find.text('保存备份文件'))).pop();
+        await settle(tester);
+      }
       await tester.tap(find.text('下载管理'));
       await settle(tester);
       await shot(tester, 'downloads');
+      await tester.tap(find.byTooltip('离线歌曲排序'));
+      await shot(tester, 'downloads_sort');
+      Navigator.of(tester.element(find.text('离线歌曲排序'))).pop();
+      await settle(tester);
       await tester.tapAt(const Offset(195, 60));
       await settle(tester);
       await finish(tester, handler);

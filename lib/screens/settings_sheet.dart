@@ -12,6 +12,7 @@ import '../services/bili_account.dart';
 import '../services/background_protection.dart';
 import '../services/error_log.dart';
 import '../services/import_download_queue.dart';
+import '../services/library_backup.dart';
 import '../services/library_transfer.dart';
 import '../services/local_songs.dart';
 import '../services/track_naming.dart';
@@ -19,6 +20,7 @@ import '../theme/app_theme.dart';
 import '../utils/snack.dart';
 import '../widgets/bili_account_sheet.dart';
 import '../widgets/download_management_sheet.dart';
+import '../widgets/library_backup_sheet.dart';
 import '../widgets/quality_upgrade_sheet.dart';
 import '../widgets/sheet.dart';
 
@@ -336,6 +338,14 @@ class _SettingsSheetState extends State<SettingsSheet>
               _SettingsGroup(
                 title: '资料库迁移',
                 children: [
+                  if (LibraryBackup.supported)
+                    _SettingAction(
+                      icon: Icons.backup_outlined,
+                      label: '资料库备份',
+                      onTap: available
+                          ? () => LibraryBackupSheet.show(context)
+                          : null,
+                    ),
                   _SettingAction(
                     icon: Icons.ios_share_rounded,
                     label: '导出资料库',

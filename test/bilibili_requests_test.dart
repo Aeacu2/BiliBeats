@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:bilibeats/services/bili_http.dart';
@@ -23,6 +24,33 @@ void main() {
   });
 
   setUpAll(useHermeticHttp);
+
+  test('overlapping hints share requests and incomplete hints can be retried',
+      () async {
+    const bvid = 'BV1Shared123';
+    final response = Completer<void>();
+    var requests = 0;
+    BilibiliSdk.requestWith = (url, {cookies}) async {
+      requests++;
+      await response.future;
+      return Uri.parse(url).path.endsWith('/tag')
+          ? '{"code":0,"data":[]}'
+          : '{"code":0,"data":{"desc":"同一首歌"}}';
+    };
+    addTearDown(() => BilibiliSdk.requestWith = null);
+
+    final first = BilibiliSdk.fetchVideoHints(bvid);
+    final second = BilibiliSdk.fetchVideoHints(bvid);
+    response.complete();
+    final hints = await Future.wait([first, second]);
+    expect(requests, 2);
+    expect(hints.first.description, '同一首歌');
+    expect(identical(hints.first, hints.last), isTrue);
+    expect(hints.first.complete, isFalse);
+
+    await BilibiliSdk.fetchVideoHints(bvid);
+    expect(requests, 4);
+  });
 
   group('video ids in a search', () {
     test('a BV number is found alone, in a link and in share text', () {

@@ -127,26 +127,37 @@ class _HomePageState extends State<HomePage>
   }
 
   List<Widget> _lensBody(BuildContext context) {
+    if (!_library.loaded) {
+      return [
+        SliverToBoxAdapter(
+          child: EmptyState(
+            icon: Icons.library_music_outlined,
+            title: _library.loadFailed ? '无法读取资料库' : '正在读取资料库…',
+            action: _library.loadFailed
+                ? TextButton(
+                    onPressed: _library.reload,
+                    child: const Text('重试'),
+                  )
+                : null,
+          ),
+        ),
+      ];
+    }
     switch (_lens) {
       case _Lens.songs:
         final songs = _library.sortedDownloaded;
         if (songs.isEmpty) {
           return [
             SliverToBoxAdapter(
-              child: !_library.loaded
-                  ? const EmptyState(
-                      icon: Icons.library_music_outlined,
-                      title: '正在读取资料库…',
-                    )
-                  : EmptyState(
-                      icon: Icons.library_music_outlined,
-                      title: '还没有歌曲',
-                      action: TextButton(
-                        onPressed: widget.onSearch,
-                        child: const Text('搜索并下载',
-                            style: TextStyle(color: AppColors.accent)),
-                      ),
-                    ),
+              child: EmptyState(
+                icon: Icons.library_music_outlined,
+                title: '还没有歌曲',
+                action: TextButton(
+                  onPressed: widget.onSearch,
+                  child: const Text('搜索并下载',
+                      style: TextStyle(color: AppColors.accent)),
+                ),
+              ),
             ),
           ];
         }

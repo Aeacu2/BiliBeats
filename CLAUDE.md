@@ -184,6 +184,11 @@ docs/archive/               old review notes and a superseded feature list — h
 
 - Dark only. Colours, radii and type come from `theme/app_theme.dart`; motion from
   `theme/motion.dart`. No new hard-coded colours.
+- Prefer the restrained 0.3.9/0.3.11 look. Keep 封面 and 歌词 as plain tabs at the
+  top of the player, with cover choices in the cover view's options. Omit the
+  redundant 正在播放 caption.
+- Bring significant design, workflow, or architecture changes to the user for
+  approval before implementation. Raise the opportunity and its trade-offs.
 - As little text and as few visible controls as possible; secondary features live in a
   bottom sheet (`showAppSheet`, `SheetAction`, `PrimaryButton` in `widgets/sheet.dart`).
 - Every list draws songs with `SongTile` and handles taps with `openTrack`.

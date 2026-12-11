@@ -658,6 +658,11 @@ class DatabaseService {
     return _knownCopyById(id);
   }
 
+  static Future<Map<String, Track>> knownTracksSnapshot() async {
+    await _ensureLoaded();
+    return _knownCopies();
+  }
+
   /// Replaces each copy of song [id] with what [change] makes of it (null:
   /// left as it is); says which stores changed.
   static ({bool downloaded, bool playlists, bool history}) _changeCopies(
@@ -709,6 +714,17 @@ class DatabaseService {
     return _saveTrackMetadata(
       latest.copyWith(coverUrl: coverUrl, coverEdited: true),
     );
+  }
+
+  static Future<Track> restoreTrackCover(Track track, String path,
+      {required bool edited}) async {
+    await _ensureLoaded();
+    final latest = _knownCopy(track) ?? track;
+    if (latest.coverUrl.isNotEmpty && (latest.coverEdited || !edited)) {
+      return latest;
+    }
+    return _saveTrackMetadata(
+        latest.copyWith(coverUrl: path, coverEdited: edited));
   }
 
   static Future<Track> _saveTrackMetadata(Track updated) async {
@@ -783,7 +799,8 @@ class DatabaseService {
 
   /// Registers [tracks] as available offline in a single write, returning the
   /// resolved copies that were added.
-  static Future<List<Track>> saveDownloadedTracks(List<Track> tracks) async {
+  static Future<List<Track>> saveDownloadedTracks(List<Track> tracks,
+      {bool restoring = false}) async {
     await _ensureLoaded();
     if (tracks.isEmpty) return const [];
     final known = _knownCopies();
@@ -807,8 +824,14 @@ class DatabaseService {
       known.putIfAbsent(track.id, () => resolved);
       saved.add(resolved);
     }
-    if (saved.isNotEmpty) {
+    if (restoring) {
+      // A retry must save even the tracks an earlier attempt put in memory.
+      await StoreFiles.write(
+          _downloadedFile, EncodedJson(_tracksJson(_downloadedTracks)));
+    } else if (saved.isNotEmpty) {
       await _persistDownloaded();
+    }
+    if (restoring || saved.isNotEmpty) {
       _libraryChanged();
     }
     return saved;
@@ -1070,6 +1093,45 @@ class DatabaseService {
     }
     if (changed) await _persistPlaylists();
     return merged;
+  }
+
+  /// A file backup carries stable playlist identities and local cover paths.
+  /// Keep local names, artwork and ordering when a playlist already exists.
+  static Future<void> restorePlaylists(List<Playlist> incoming) async {
+    if (incoming.isEmpty) return;
+    await _ensureLoaded();
+    final known = _knownCopies();
+    final indices = {for (final (i, p) in _playlists.indexed) p.id: i};
+    for (final source in incoming) {
+      final index = indices[source.id];
+      var target = index == null ? source : _playlists[index];
+      if (index == null) {
+        // Use the current device's copy of any song it already holds.
+        target = Playlist(
+          id: source.id,
+          name: source.name,
+          coverUrl: source.coverUrl,
+          tracks: [for (final track in source.tracks) known[track.id] ?? track],
+        );
+        indices[target.id] = _playlists.length;
+        _playlists.add(target);
+      } else {
+        if (target.coverUrl?.isNotEmpty != true && source.coverUrl != null) {
+          target = target.withCover(source.coverUrl);
+          _playlists[index] = target;
+        }
+        final have = {for (final track in target.tracks) track.id};
+        target.tracks.addAll([
+          for (final track in source.tracks)
+            if (have.add(track.id)) known[track.id] ?? track,
+        ]);
+      }
+      for (final track in target.tracks) {
+        known.putIfAbsent(track.id, () => track);
+      }
+    }
+    await StoreFiles.write(_playlistsFile, _encodedPlaylists());
+    _libraryChanged();
   }
 
   /// Puts [track] back into a playlist at [index] (an undone removal).

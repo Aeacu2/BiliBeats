@@ -335,38 +335,40 @@ class _DownloadsButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final library = AppServices.instance.library;
-    return ListenableBuilder(
-      listenable: Listenable.merge([library, ImportDownloadQueue.status]),
-      builder: (context, _) {
-        final active = library.activeDownloads.length;
-        final queue = ImportDownloadQueue.status.value;
-        final failed = library.failedDownloadCount > 0 || queue.failed > 0;
-        final status = [
-          if (active > 0) '$active 首下载中',
-          if (queue.pending > queue.failed)
-            queue.paused ? '导入已暂停' : '有待处理的导入任务',
-          if (failed) '有失败的下载',
-        ];
-        return Semantics(
-          value: status.isEmpty ? null : status.join('，'),
-          child: IconButton(
-            tooltip: '下载',
-            onPressed: () {
-              FocusManager.instance.primaryFocus?.unfocus();
-              DownloadManagementSheet.show(context);
-            },
-            icon: Badge(
-              isLabelVisible: status.isNotEmpty,
-              backgroundColor:
-                  failed ? AppColors.accent : AppColors.textSecondary,
-              offset: const Offset(2, -1),
-              child: const Icon(Icons.download_rounded,
-                  color: AppColors.textMuted, size: 23),
+    final downloads = DownloadManager.instance;
+    return StreamBuilder<void>(
+      stream: downloads.taskChanges,
+      builder: (context, _) => ValueListenableBuilder(
+        valueListenable: ImportDownloadQueue.status,
+        builder: (context, queue, _) {
+          final active = downloads.activeCount;
+          final failed = downloads.failedCount > 0 || queue.failed > 0;
+          final status = [
+            if (active > 0) '$active 首下载中',
+            if (queue.pending > queue.failed)
+              queue.paused ? '导入已暂停' : '有待处理的导入任务',
+            if (failed) '有失败的下载',
+          ];
+          return Semantics(
+            value: status.isEmpty ? null : status.join('，'),
+            child: IconButton(
+              tooltip: '下载',
+              onPressed: () {
+                FocusManager.instance.primaryFocus?.unfocus();
+                DownloadManagementSheet.show(context);
+              },
+              icon: Badge(
+                isLabelVisible: status.isNotEmpty,
+                backgroundColor:
+                    failed ? AppColors.accent : AppColors.textSecondary,
+                offset: const Offset(2, -1),
+                child: const Icon(Icons.download_rounded,
+                    color: AppColors.textMuted, size: 23),
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }

@@ -109,6 +109,25 @@ class LyricsStore {
     return entry;
   }
 
+  static Future<Map<String, Lyrics>> pinnedSnapshot() async {
+    await _ensureLoaded();
+    if (!_loaded) throw StateError('Lyrics store unavailable');
+    return Map.of(_entries)..removeWhere((_, lyrics) => !lyrics.pinned);
+  }
+
+  /// Restores the listener's saved lyrics alongside any existing choices.
+  static Future<void> restorePinned(Map<String, Lyrics> incoming) async {
+    if (incoming.isEmpty) return;
+    await _ensureLoaded();
+    if (!_loaded) throw StateError('Lyrics store unavailable');
+    for (final entry in incoming.entries) {
+      if (_entries[entry.key]?.pinned == true) continue;
+      _revisions[entry.key] = ++_nextRevision;
+      _entries[entry.key] = entry.value.copyWith(pinned: true);
+    }
+    await _persist();
+  }
+
   /// Saves the listener's choice. Readable through [peek] immediately; the
   /// returned future completes when it is on disk and fails if it is not
   /// (the choice still stands for this session).

@@ -22,12 +22,18 @@ import androidx.core.content.IntentCompat
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
 class MainActivity : AudioServiceActivity() {
     private val pickRequest = 2001
+    private val backupRequest = 2002
+    private data class BackupPick(val file: File, val save: Boolean, val result: MethodChannel.Result)
+    private var pendingBackup: BackupPick? = null
+    private var backupChannel: MethodChannel? = null
     private var localChannel: MethodChannel? = null
     private var permissionsChannel: MethodChannel? = null
     private var filesChannel: MethodChannel? = null
@@ -109,6 +115,10 @@ class MainActivity : AudioServiceActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == backupRequest) {
+            finishBackupPick(if (resultCode == RESULT_OK) data?.data else null)
+            return
+        }
         if (requestCode != pickRequest) {
             super.onActivityResult(requestCode, resultCode, data)
             return
@@ -125,6 +135,58 @@ class MainActivity : AudioServiceActivity() {
             }
         }
         copyAll(uris, result)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pickBackup(path: String, save: Boolean, result: MethodChannel.Result) {
+        if (pendingBackup != null) {
+            result.error("busy", "A backup picker is already open", null)
+            return
+        }
+        val file = File(path)
+        val intent = Intent(if (save) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(if (save) "application/octet-stream" else "*/*")
+        if (save) intent.putExtra(Intent.EXTRA_TITLE, file.name)
+        try {
+            pendingBackup = BackupPick(file, save, result)
+            startActivityForResult(intent, backupRequest)
+        } catch (_: ActivityNotFoundException) {
+            pendingBackup = null
+            result.error("picker", "No system file picker", null)
+        }
+    }
+
+    private fun finishBackupPick(uri: Uri?) {
+        val pick = pendingBackup ?: return
+        if (uri == null) {
+            pendingBackup = null
+            pick.result.success(false)
+            return
+        }
+        copying.execute {
+            val ok = try {
+                if (pick.save) {
+                    val output = contentResolver.openOutputStream(uri, "wt")
+                        ?: throw IOException("Cannot open backup destination")
+                    output.use { out -> pick.file.inputStream().use { it.copyTo(out) } }
+                } else {
+                    val input = contentResolver.openInputStream(uri)
+                        ?: throw IOException("Cannot open backup source")
+                    input.use { inp -> pick.file.outputStream().use { inp.copyTo(it) } }
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+            main.post {
+                if (pendingBackup === pick) {
+                    pendingBackup = null
+                    if (ok) pick.result.success(true)
+                    else pick.result.error("backup_io", "Cannot copy backup file", null)
+                }
+            }
+        }
     }
 
     /// The system's document picker, for audio, several at a time.
@@ -149,6 +211,17 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        backupChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bilibeats/backup")
+            .apply {
+                setMethodCallHandler { call, result ->
+                    val path = call.argument<String>("path")
+                    when {
+                        call.method != "open" && call.method != "save" -> result.notImplemented()
+                        path.isNullOrEmpty() -> result.error("path", "Missing backup path", null)
+                        else -> pickBackup(path, call.method == "save", result)
+                    }
+                }
+            }
         localChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "bilibeats/local",
@@ -260,6 +333,8 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        backupChannel?.setMethodCallHandler(null)
+        backupChannel = null
         localChannel?.setMethodCallHandler(null)
         localChannel = null
         permissionsChannel?.setMethodCallHandler(null)
@@ -272,6 +347,8 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onDestroy() {
+        pendingBackup?.result?.success(false)
+        pendingBackup = null
         pendingPick?.let { pick ->
             pendingPick = null
             if (flutterEngine != null) {

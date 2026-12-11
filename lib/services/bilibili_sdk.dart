@@ -434,6 +434,7 @@ class BilibiliSdk {
   }
 
   static final Map<String, VideoHints> _hintsMemo = {};
+  static final Map<String, Future<VideoHints>> _hintsInFlight = {};
 
   /// The tags, description, zone and uploader of [bvid], and the music
   /// Bilibili recognised in the part [cid] — evidence for naming the song
@@ -444,7 +445,16 @@ class BilibiliSdk {
     final memoKey = '$bvid/$cid';
     final cached = _hintsMemo[memoKey];
     if (cached != null) return cached;
+    return _hintsInFlight.putIfAbsent(
+      memoKey,
+      () => _fetchVideoHints(bvid, cid, memoKey).whenComplete(() {
+        _hintsInFlight.remove(memoKey);
+      }),
+    );
+  }
 
+  static Future<VideoHints> _fetchVideoHints(
+      String bvid, int cid, String memoKey) async {
     final bodies = await Future.wait([
       _viewBody('view', 'bvid', bvid),
       _viewBody('view/detail/tag', 'bvid', bvid),

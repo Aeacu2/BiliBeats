@@ -12,6 +12,7 @@ import 'package:bilibeats/state/library_controller.dart';
 import 'package:bilibeats/theme/app_theme.dart';
 import 'package:bilibeats/theme/motion.dart';
 import 'package:bilibeats/utils/snack.dart';
+import 'package:bilibeats/widgets/download_management_sheet.dart';
 import 'package:bilibeats/widgets/sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -19,6 +20,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'audio_test_harness.dart';
 import 'fake_audio_player.dart';
+import 'player_page_harness.dart' show pumpUntil;
 
 void main() {
   late List<Track> tracks;
@@ -40,9 +42,9 @@ void main() {
           duration: 200,
         ),
     ];
-    for (final t in tracks) {
+    for (final (index, t) in tracks.indexed) {
       File('${audio.path}/audio_${t.id}.m4a')
-          .writeAsBytesSync(List.filled(4096, 1));
+          .writeAsBytesSync(List.filled(4096 * (index + 1), 1));
       File('${audio.path}/audio_${t.id}.ready').writeAsBytesSync([]);
       File('${audio.path}/audio_${t.id}.json')
           .writeAsStringSync(jsonEncode(t.toMap()));
@@ -377,6 +379,33 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('取消'), findsNothing);
     expect(find.text('歌曲'), findsOneWidget);
+
+    await finish(tester, handler);
+  });
+
+  testWidgets('offline sort uses a sheet and can order songs by file size',
+      (tester) async {
+    final handler = await boot(tester);
+    await tester.tap(find.byTooltip('下载'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await pumpUntil(
+        tester, () => find.text('离线歌曲 · 4 · 40.0 KB').evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+
+    double rowY(int i) => tester
+        .getTopLeft(find.descendant(
+          of: find.byType(DownloadManagementSheet),
+          matching: find.text(tracks[i].title),
+        ))
+        .dy;
+    expect(rowY(0), lessThan(rowY(3)));
+    await tester.tap(find.byTooltip('离线歌曲排序'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(SheetTitle, '离线歌曲排序'), findsOneWidget);
+    await tester.tap(find.text('占用空间从大到小'));
+    await tester.pumpAndSettle();
+    expect(rowY(3), lessThan(rowY(0)));
 
     await finish(tester, handler);
   });

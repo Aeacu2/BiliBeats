@@ -68,6 +68,38 @@ void main() {
     expect(await AudioDownloadService.isDownloaded(t(name)), isTrue);
   });
 
+  test('download progress updates the row without changing the task list',
+      () async {
+    const name = 'dm-progress-only';
+    final track = t(name);
+    final gate = Completer<void>();
+    server.serveGated(name, gate, List.filled(256 * 1024, 1));
+    final manager = DownloadManager.instance;
+    final overview = <int>[];
+    final progress = <double>[];
+    final overviewSub =
+        manager.taskChanges.listen((_) => overview.add(manager.activeCount));
+    final rowSub = manager.updates.where((id) => id == track.id).listen((_) {
+      final task = manager.taskFor(track.id);
+      if (task != null) progress.add(task.fraction);
+    });
+    addTearDown(overviewSub.cancel);
+    addTearDown(rowSub.cancel);
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete();
+    });
+
+    final download = manager.startDownload(track);
+    await waitFor(() => server.requested.contains(name));
+    expect(overview, [1]);
+    gate.complete();
+    await download;
+    await pumpEventQueue();
+
+    expect(progress.any((fraction) => fraction > 0), isTrue);
+    expect(overview, [1, 0]);
+  });
+
   test('cancelling during the initial file check does not start a download',
       () async {
     const name = 'dm-cancel-before-start';
@@ -229,8 +261,16 @@ void main() {
     await DownloadManager.instance.startDownload(track);
     await waitForTrue(() => AudioDownloadService.isDownloaded(track));
 
+    final path = await AudioDownloadService.ensureDownloaded(track);
+    final folder = File(path).parent.path;
+    await File('$folder/audio_empty.m4a').create();
+    await File('$folder/audio_empty.ready').create();
+    await File('$folder/audio_unverified.m4a').writeAsBytes([1]);
+
     final breakdown = await AudioDownloadService.storageBreakdown();
     expect(breakdown[track.id], greaterThan(1024));
+    expect(breakdown, isNot(contains('empty')));
+    expect(breakdown, isNot(contains('unverified')));
   });
 
   group('formatBytes', () {

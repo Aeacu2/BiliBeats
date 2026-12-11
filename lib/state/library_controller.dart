@@ -6,7 +6,7 @@ import '../models/play_stat.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
 import '../services/database_service.dart';
-import '../services/download_manager.dart';
+import '../services/error_log.dart';
 import '../services/lyrics_engine.dart';
 import '../services/track_credit.dart';
 import '../services/track_naming.dart';
@@ -38,7 +38,6 @@ class LibraryController extends ChangeNotifier {
   LibraryController._() {
     _subs.add(DatabaseService.libraryUpdateStream.listen((_) => reload()));
     _subs.add(DatabaseService.historyUpdateStream.listen((_) => _loadRecent()));
-    _subs.add(DownloadManager.instance.updates.listen((_) => _onDownloads()));
     unawaited(reload());
     unawaited(_loadSort());
   }
@@ -52,9 +51,8 @@ class LibraryController extends ChangeNotifier {
   List<Playlist> _playlists = const [];
   List<Track> _recent = const [];
   Map<String, PlayStat> _plays = const {};
-  List<DownloadTask> _active = const [];
-  int _failedCount = 0;
   bool _loaded = false;
+  bool _loadFailed = false;
   bool _disposed = false;
   int _reloadSeq = 0;
   int _recentSeq = 0;
@@ -76,9 +74,8 @@ class LibraryController extends ChangeNotifier {
 
   /// How often [id] has been listened to; null if never (counted).
   PlayStat? playsOf(String id) => _plays[id];
-  List<DownloadTask> get activeDownloads => _active;
-  int get failedDownloadCount => _failedCount;
   bool get loaded => _loaded;
+  bool get loadFailed => _loadFailed;
   LibrarySort get sort => _sort;
 
   Playlist? get favorites {
@@ -199,7 +196,9 @@ class LibraryController extends ChangeNotifier {
     _sortedRecent = _recent;
     _sortedPlays = _plays;
     _sortedBy = _sort;
-    return _sortedCache = List.unmodifiable(sorted);
+    return _sortedCache = identical(sorted, _downloaded)
+        ? _downloaded
+        : List.unmodifiable(sorted);
   }
 
   // ---------------------------------------------------------------------------
@@ -316,12 +315,21 @@ class LibraryController extends ChangeNotifier {
   Future<void> reload() async {
     final seq = ++_reloadSeq;
     final recentSeq = ++_recentSeq;
-    final results = await Future.wait([
-      DatabaseService.getDownloadedTracks(),
-      DatabaseService.getPlaylists(),
-      DatabaseService.getRecentlyPlayed(),
-      DatabaseService.getPlayStats(),
-    ]);
+    final List<Object> results;
+    try {
+      results = await Future.wait([
+        DatabaseService.getDownloadedTracks(),
+        DatabaseService.getPlaylists(),
+        DatabaseService.getRecentlyPlayed(),
+        DatabaseService.getPlayStats(),
+      ]);
+    } catch (error, stack) {
+      if (_disposed || seq != _reloadSeq) return;
+      ErrorLog.record(error, stack, context: 'LibraryController.reload');
+      _loadFailed = true;
+      _notify();
+      return;
+    }
     if (_disposed || seq != _reloadSeq) return;
 
     final known = _downloadedById;
@@ -335,25 +343,17 @@ class LibraryController extends ChangeNotifier {
       _teachArtists();
     }
     final wasLoaded = _loaded;
-    if (wasLoaded) {
+    if (wasLoaded && downloadsChanged) {
       // A song that just arrived gets its real name looked up.
       for (final track in _downloaded) {
         if (!known.containsKey(track.id)) TrackNaming.autoName(track);
       }
     }
 
-    final playlists = List<Playlist>.unmodifiable([
-      for (final p in results[1] as List<Playlist>)
-        Playlist(
-          id: p.id,
-          name: p.name,
-          coverUrl: p.coverUrl,
-          tracks: p.tracks,
-        ),
-    ]);
+    final playlists = results[1] as List<Playlist>;
     final playlistsChanged = !_samePlaylists(_playlists, playlists);
     if (playlistsChanged) {
-      _playlists = playlists;
+      _playlists = List.unmodifiable(playlists);
       _favoriteIds = {...?favorites?.tracks.map((t) => t.id)};
     }
 
@@ -370,25 +370,15 @@ class LibraryController extends ChangeNotifier {
       if (playsChanged) _plays = plays;
     }
 
-    final active = DownloadManager.instance.activeTasks;
-    final failed = DownloadManager.instance.failedTasks.length;
-    final activeChanged = !setEquals(
-          {for (final t in active) t.track.id},
-          {for (final t in _active) t.track.id},
-        ) ||
-        failed != _failedCount;
-    if (activeChanged) {
-      _active = active;
-      _failedCount = failed;
-    }
-
+    final recovered = _loadFailed;
+    _loadFailed = false;
     _loaded = true;
     if (!wasLoaded ||
+        recovered ||
         downloadsChanged ||
         playlistsChanged ||
         recentChanged ||
-        playsChanged ||
-        activeChanged) {
+        playsChanged) {
       _notify();
     }
   }
@@ -421,22 +411,6 @@ class LibraryController extends ChangeNotifier {
     if (!recentChanged && !playsChanged) return;
     if (recentChanged) _recent = List.unmodifiable(recent);
     if (playsChanged) _plays = plays;
-    _notify();
-  }
-
-  /// Progress ticks arrive every 64 KiB; only membership changes matter here
-  /// (rows draw their own rings).
-  void _onDownloads() {
-    if (_disposed) return;
-    final active = DownloadManager.instance.activeTasks;
-    final failed = DownloadManager.instance.failedTasks.length;
-    final sameIds = setEquals(
-      {for (final t in active) t.track.id},
-      {for (final t in _active) t.track.id},
-    );
-    if (sameIds && failed == _failedCount) return;
-    _active = active;
-    _failedCount = failed;
     _notify();
   }
 

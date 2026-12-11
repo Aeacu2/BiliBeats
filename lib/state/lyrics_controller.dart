@@ -77,6 +77,13 @@ class LyricsController {
   final Map<String, String> _misses = {};
   final Set<String> _rematches = {};
 
+  void refreshPinnedLyrics() {
+    if (_disposed) return;
+    final track = _handler.currentTrack;
+    if (track == null || LyricsStore.peek(track.id)?.pinned != true) return;
+    unawaited(_load(track, ++_generation));
+  }
+
   void dispose() {
     if (_disposed) return;
     _disposed = true;

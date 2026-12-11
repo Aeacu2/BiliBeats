@@ -319,11 +319,12 @@ class AudioDownloadService {
     final memo = _downloadedMemo[id];
     if (memo != null) return memo;
     final result = await _statDownloaded(id);
-    _downloadedMemo[id] = result;
+    // A download or deletion may have updated the memo during the stat.
+    final current = _downloadedMemo.putIfAbsent(id, () => result);
     if (_downloadedMemo.length > _memoCap) {
       _downloadedMemo.remove(_downloadedMemo.keys.first);
     }
-    return result;
+    return current;
   }
 
   static Future<bool> _statDownloaded(String id) async {
@@ -339,7 +340,7 @@ class AudioDownloadService {
   /// bytes of the verified `.m4a` file. Only files with a sibling `.ready`
   /// marker count, matching [isDownloaded] semantics; partials and orphans
   /// are excluded. Used by download management for per-track and aggregate
-  /// storage display without N stat calls.
+  /// storage display. File lengths are read in bounded batches.
   static Future<Map<String, int>> storageBreakdown() async {
     final result = <String, int>{};
     try {
@@ -359,12 +360,23 @@ class AudioDownloadService {
         final id = name.substring('audio_'.length, name.length - '.m4a'.length);
         if (id.isNotEmpty) audio[id] = entity;
       }
-      for (final MapEntry(key: id, value: file) in audio.entries) {
-        if (!names.contains('audio_$id.ready')) continue;
+      Future<void> measure(String id, File file) async {
         try {
-          result[id] = await file.length();
+          final bytes = await file.length();
+          if (bytes > 0) result[id] = bytes;
         } catch (_) {}
       }
+
+      final batch = <Future<void>>[];
+      for (final MapEntry(key: id, value: file) in audio.entries) {
+        if (!names.contains('audio_$id.ready')) continue;
+        batch.add(measure(id, file));
+        if (batch.length == 16) {
+          await Future.wait(batch);
+          batch.clear();
+        }
+      }
+      await Future.wait(batch);
     } catch (e) {
       debugPrint('storageBreakdown error: $e');
     }
@@ -507,6 +519,24 @@ class AudioDownloadService {
         force: force, minimumQualityRank: minimumQualityRank);
   }
 
+  /// Installs verified backup audio through the same per-track writer used
+  /// for downloads. A concurrent download can finish first and keep its copy.
+  static Future<void> restoreArchivedAudio(Track track, File source) async {
+    final id = _key(track);
+    while (true) {
+      if (_deleting.containsKey(id)) throw const DownloadCancelled();
+      final existing = _inFlight[id];
+      if (existing == null) {
+        await _startEnsureDownloaded(track, id,
+            force: false, minimumQualityRank: null, archivedAudio: source);
+        return;
+      }
+      try {
+        await existing.future;
+      } catch (_) {}
+    }
+  }
+
   static Future<String> _waitAndEnsureDownloaded(Track track, String id,
       {required bool force, required int? minimumQualityRank}) async {
     while (true) {
@@ -527,7 +557,9 @@ class AudioDownloadService {
   }
 
   static Future<String> _startEnsureDownloaded(Track track, String id,
-      {required bool force, required int? minimumQualityRank}) {
+      {required bool force,
+      required int? minimumQualityRank,
+      File? archivedAudio}) {
     // Claim synchronously before any await to prevent parallel .part writes.
     final completer = Completer<String>();
     final entry = _InFlightDownload(
@@ -540,7 +572,23 @@ class AudioDownloadService {
       try {
         final dir = await _dir();
         final path = _audioPath(dir, id);
-        final hasDownload = !force && await isDownloadedById(id);
+        final hasDownload = archivedAudio != null
+            ? await _statDownloaded(id)
+            : !force && await isDownloadedById(id);
+        if (archivedAudio != null) {
+          if (!hasDownload) {
+            final bytes = await archivedAudio.length();
+            await _atomicWriteString(
+                _metaPath(dir, id), jsonEncode(track.toMap()));
+            if (_cancelled.contains(id)) throw const DownloadCancelled();
+            await _installArchivedFile(archivedAudio, path);
+            await File(_readyPath(dir, id)).create();
+            _emit(DownloadProgress(id, bytes, bytes, true, null));
+          }
+          _downloadedMemo[id] = true;
+          completer.complete(path);
+          return;
+        }
         await saveTrackMetadata(track);
         if (hasDownload && !_cancelled.contains(id)) {
           completer.complete(path);
@@ -574,6 +622,21 @@ class AudioDownloadService {
       }
     }();
     return completer.future;
+  }
+
+  static Future<void> _installArchivedFile(File source, String path) async {
+    try {
+      await source.rename(path);
+    } on FileSystemException {
+      // The app's cache and library can be on different volumes.
+      final staged = File('$path.restore.part');
+      try {
+        await source.copy(staged.path);
+        await staged.rename(path);
+      } finally {
+        await StoreFiles.deleteQuietly(staged);
+      }
+    }
   }
 
   /// How long to wait before each further attempt at a download that

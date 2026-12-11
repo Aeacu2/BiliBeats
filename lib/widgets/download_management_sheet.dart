@@ -42,11 +42,14 @@ enum _DownloadOrder { recent, size }
 class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
   List<Track> _downloaded = [];
   Map<String, int> _sizes = {};
-  List<DownloadTask> _active = [];
-  List<FailedDownload> _failed = [];
-  StreamSubscription<String>? _dlSub;
+  List<Track>? _bySize;
+  int _totalBytes = 0;
+  StreamSubscription<void>? _dlSub;
   StreamSubscription<void>? _libSub;
+  StreamSubscription<DownloadProgress>? _storageSub;
   int _refreshSeq = 0;
+  bool _sizing = false;
+  bool _sizesDirty = false;
   bool _loading = true;
   bool _libraryFailed = false;
   _DownloadOrder _order = _DownloadOrder.recent;
@@ -55,11 +58,15 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
   void initState() {
     super.initState();
     ImportDownloadQueue.status.addListener(_queueChanged);
-    _refreshTasks();
     unawaited(_refreshLibrary());
-    _dlSub = DownloadManager.instance.updates.listen((_) => _refreshTasks());
+    _dlSub =
+        DownloadManager.instance.taskChanges.listen((_) => _queueChanged());
     _libSub =
         DatabaseService.libraryUpdateStream.listen((_) => _refreshLibrary());
+    // A quality upgrade replaces the audio without changing its library row.
+    _storageSub = AudioDownloadService.progressStream
+        .where((progress) => progress.done)
+        .listen((_) => _refreshSizes());
   }
 
   void _queueChanged() {
@@ -72,41 +79,26 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
     ImportDownloadQueue.status.removeListener(_queueChanged);
     _dlSub?.cancel();
     _libSub?.cancel();
+    _storageSub?.cancel();
     super.dispose();
-  }
-
-  void _refreshTasks() {
-    if (!mounted) return;
-    final active = DownloadManager.instance.activeTasks;
-    final failed = DownloadManager.instance.failedTasks;
-    // Each ring subscribes to its own track's progress. The list only needs
-    // to rebuild when tracks move between sections or change retry state.
-    bool same<T>(List<T> a, List<T> b, Object Function(T) identity) =>
-        a.length == b.length &&
-        Iterable<int>.generate(a.length)
-            .every((index) => identity(a[index]) == identity(b[index]));
-    if (same(active, _active, (task) => (task.track.id, task.retrying)) &&
-        same(failed, _failed, (failure) => (failure.track.id, failure.error))) {
-      return;
-    }
-    setState(() {
-      _active = active;
-      _failed = failed;
-    });
   }
 
   Future<void> _refreshLibrary() async {
     final seq = ++_refreshSeq;
     try {
       final downloaded = await DatabaseService.getDownloadedTracks();
-      final sizes = await AudioDownloadService.storageBreakdown();
       if (!mounted || seq != _refreshSeq) return;
+      final filesChanged = _loading ||
+          downloaded.length != _downloaded.length ||
+          !Iterable<int>.generate(downloaded.length)
+              .every((i) => downloaded[i].id == _downloaded[i].id);
       setState(() {
         _downloaded = downloaded;
-        _sizes = sizes;
+        _bySize = null;
         _loading = false;
         _libraryFailed = false;
       });
+      if (filesChanged) unawaited(_refreshSizes());
     } catch (error, stack) {
       ErrorLog.record(error, stack, context: 'DownloadManagement.refresh');
       if (!mounted || seq != _refreshSeq) return;
@@ -114,6 +106,63 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
         _loading = false;
         _libraryFailed = true;
       });
+    }
+  }
+
+  Future<void> _refreshSizes() async {
+    if (_sizing) {
+      _sizesDirty = true;
+      return;
+    }
+    // An import can finish several songs while a scan is in progress.
+    _sizing = true;
+    try {
+      do {
+        _sizesDirty = false;
+        final sizes = await AudioDownloadService.storageBreakdown();
+        if (!mounted) return;
+        if (_sizesDirty) continue;
+        setState(() {
+          _sizes = sizes;
+          _totalBytes = sizes.values.fold(0, (sum, bytes) => sum + bytes);
+          _bySize = null;
+        });
+      } while (_sizesDirty);
+    } finally {
+      _sizing = false;
+    }
+  }
+
+  Future<void> _chooseOrder() async {
+    final order = await showAppSheet<_DownloadOrder>(
+      context,
+      builder: (sheet) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SheetTitle('离线歌曲排序'),
+          for (final (order, icon, label) in const [
+            (_DownloadOrder.recent, Icons.history_rounded, '最近下载'),
+            (_DownloadOrder.size, Icons.storage_rounded, '占用空间从大到小'),
+          ])
+            SheetAction(
+              icon: icon,
+              label: label,
+              color: order == _order ? AppColors.accent : null,
+              trailing: order == _order
+                  ? const Icon(Icons.check_rounded,
+                      color: AppColors.accent, size: 22)
+                  : null,
+              onTap: () {
+                Haptics.selection();
+                Navigator.of(sheet).pop(order);
+              },
+            ),
+          const SizedBox(height: 8),
+        ],
+      ),
+    );
+    if (mounted && order != null && order != _order) {
+      setState(() => _order = order);
     }
   }
 
@@ -157,7 +206,8 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
   @override
   Widget build(BuildContext context) {
     final queue = ImportDownloadQueue.status.value;
-    final activeIds = {for (final task in _active) task.track.id};
+    final active = DownloadManager.instance.activeTasks;
+    final activeIds = {for (final task in active) task.track.id};
     final queued = ImportDownloadQueue.queuedTracks
         .where((track) => !activeIds.contains(track.id))
         .toList();
@@ -166,7 +216,7 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
       for (final track in ImportDownloadQueue.failedTracks) track.id: track
     };
     final failures = [
-      for (final failure in _failed)
+      for (final failure in DownloadManager.instance.failedTasks)
         if (!queuedIds.contains(failure.track.id) &&
             (importFailures.containsKey(failure.track.id) ||
                 !ImportDownloadQueue.contains(failure.track.id)))
@@ -180,8 +230,7 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
     }
     final offline =
         _order == _DownloadOrder.recent ? _downloaded : _sortedBySize();
-    final totalBytes = _sizes.values.fold<int>(0, (sum, bytes) => sum + bytes);
-    final empty = _active.isEmpty &&
+    final empty = active.isEmpty &&
         failures.isEmpty &&
         offline.isEmpty &&
         queue.pending == 0;
@@ -214,11 +263,11 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
                 SliverToBoxAdapter(
                     child: _ImportQueueCard(
                         queue: queue, onCancel: _cancelImport)),
-              if (_active.isNotEmpty)
+              if (active.isNotEmpty)
                 _section(
                   '下载中',
-                  _active.length,
-                  (context, index) => _activeRow(_active[index]),
+                  active.length,
+                  (context, index) => _activeRow(active[index]),
                 ),
               if (queued.isNotEmpty)
                 _section(
@@ -250,19 +299,12 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
                   '离线歌曲',
                   offline.length,
                   (context, index) => _offlineRow(offline[index]),
-                  detail: _sizes.isEmpty ? null : formatBytes(totalBytes),
-                  trailing: PopupMenuButton<_DownloadOrder>(
+                  detail: _sizes.isEmpty ? null : formatBytes(_totalBytes),
+                  trailing: IconButton(
                     tooltip: '离线歌曲排序',
-                    initialValue: _order,
-                    onSelected: (order) => setState(() => _order = order),
+                    onPressed: _chooseOrder,
                     icon: const Icon(Icons.sort_rounded,
                         color: AppColors.textSecondary),
-                    itemBuilder: (context) => const [
-                      PopupMenuItem(
-                          value: _DownloadOrder.recent, child: Text('资料库顺序')),
-                      PopupMenuItem(
-                          value: _DownloadOrder.size, child: Text('占用空间从大到小')),
-                    ],
                   ),
                 ),
               if (empty && !_libraryFailed)
@@ -291,7 +333,7 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
   }
 
   List<Track> _sortedBySize() {
-    return [..._downloaded]..sort((a, b) {
+    return _bySize ??= [..._downloaded]..sort((a, b) {
         final bySize = (_sizes[b.id] ?? 0).compareTo(_sizes[a.id] ?? 0);
         return bySize == 0 ? a.title.compareTo(b.title) : bySize;
       });

@@ -6,15 +6,10 @@ import '../models/track.dart';
 import 'audio_download_service.dart';
 import 'track_naming.dart';
 
-/// A live snapshot of an in-flight download.
-///
-/// There is no `status`: a task exists only while it is downloading, and is
-/// removed on completion *or* failure. The old `DownloadStatus.failed` was
-/// never assigned anywhere, so every `status == downloading` check in the app
-/// was a tautology guarding unreachable state.
 /// A user-initiated download that did not finish.
 typedef DownloadFailure = ({Track track, String error});
 
+/// A live snapshot of an in-flight download.
 class DownloadTask {
   final Track track;
 
@@ -70,6 +65,8 @@ class DownloadManager {
   final Map<String, DownloadTask> _tasks = {};
   final StreamController<String> _controller =
       StreamController<String>.broadcast();
+  final StreamController<void> _taskChanges =
+      StreamController<void>.broadcast();
   final StreamController<DownloadFailure> _errorController =
       StreamController<DownloadFailure>.broadcast();
 
@@ -78,11 +75,14 @@ class DownloadManager {
   /// actual files instead of trusting stale failure records.
   final Map<String, FailedDownload> _failed = {};
 
-  /// Emits the id of the track whose download state changed, so listeners
-  /// can compare against their own id and sleep through everyone else's
-  /// downloads. (Previously every listener ran on every progress tick of
-  /// every download; N visible rows meant N wake-ups per 64 KiB chunk.)
+  /// Emits the changed track id, including progress, for individual rows.
   Stream<String> get updates => _controller.stream;
+
+  /// Changes in active tasks, retry state, and recorded failures.
+  Stream<void> get taskChanges => _taskChanges.stream;
+
+  int get activeCount => _tasks.length;
+  int get failedCount => _failed.length;
 
   /// Emits when a user-initiated download fails — without this a failure
   /// was indistinguishable from a success (the ring simply disappeared).
@@ -256,12 +256,13 @@ class DownloadManager {
       // chunk-frequency progress stream.
       if (p.done) {
         // Fetched by playback after all: no longer a failure to retry.
-        _failed.remove(p.trackId);
-        _notify(p.trackId);
+        final clearedFailure = _failed.remove(p.trackId) != null;
+        _notify(p.trackId, taskChanged: clearedFailure);
       }
       return;
     }
     if (p.retrying) {
+      if (task.retrying) return;
       _tasks[p.trackId] = task.copyWith(retrying: true);
       _notify(p.trackId);
       return;
@@ -269,12 +270,14 @@ class DownloadManager {
     // Error events are preludes to startDownload's catch (or to a retry),
     // which reports them.
     if (p.done || p.error != null) return;
+    if (!task.retrying && task.fraction == p.fraction) return;
     _tasks[p.trackId] = task.copyWith(fraction: p.fraction, retrying: false);
-    _notify(p.trackId);
+    _notify(p.trackId, taskChanged: task.retrying);
   }
 
-  void _notify(String trackId) {
-    if (!_controller.isClosed) _controller.add(trackId);
+  void _notify(String trackId, {bool taskChanged = true}) {
+    _controller.add(trackId);
+    if (taskChanged) _taskChanges.add(null);
   }
 }
 
