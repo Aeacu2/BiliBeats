@@ -830,6 +830,7 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
 
     // The folder is looked up once, not once per song in the queue.
     final folder = await AudioDownloadService.audioFolder();
+    if (_disposed || token != _selection) return false;
     final sources = <ja.AudioSource>[
       for (final track in tracks)
         ja.AudioSource.file(
@@ -837,8 +838,6 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
           tag: track,
         ),
     ];
-    if (_disposed || token != _selection) return false;
-
     return _serializedQueue(() async {
       if (_disposed || token != _selection) return false;
       _navTarget = null;
@@ -949,12 +948,8 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
     }));
   }
 
-  /// Downloads [track] first if needed, without touching the current queue.
-  Future<bool> _ensureLocal(Track track, int token) async {
-    if (_disposed) return false;
-    if (await AudioDownloadService.isDownloaded(track)) return true;
-    if (_disposed || token != _selection) return false;
-
+  /// Downloads [track] without touching the current queue.
+  Future<bool> _downloadForPlayback(Track track, int token) async {
     preparing.value = track;
     TrackNaming.prepare(track);
     try {
@@ -992,7 +987,8 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
     _handoffPreparing(exceptTrackId: track.id);
 
     final wasLocal = await AudioDownloadService.isDownloaded(track);
-    if (!await _ensureLocal(track, token)) return;
+    if (_disposed || token != _selection) return;
+    if (!wasLocal && !await _downloadForPlayback(track, token)) return;
     // Android does not let a backgrounded app start its media service:
     // a song that finished downloading behind the lock screen waits, queued
     // and ready, for the listener to come back.
@@ -1128,7 +1124,7 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
         PlaybackSession(
           trackIds: [
             for (final source in sequence)
-              if (_trackOf(source) != null) _trackOf(source)!.id,
+              if (source.tag case final Track track) track.id,
           ],
           currentId: nowPlaying.value?.id,
           position: _player.position,

@@ -504,14 +504,14 @@ class KaraokeText extends StatefulWidget {
   /// How far into each word the song is at [now] (seconds, on the lyrics'
   /// own clock): 0 before it starts, 1 once it ends, linear in between.
   static List<double> progress(List<LyricWord> words, double now) => [
-        for (final w in words)
-          if (now >= w.end)
-            1.0
-          else if (now <= w.start)
-            0.0
-          else
-            (now - w.start) / (w.end - w.start),
+        for (final word in words) _wordProgress(word, now),
       ];
+
+  static double _wordProgress(LyricWord word, double now) {
+    if (now >= word.end) return 1.0;
+    if (now <= word.start) return 0.0;
+    return (now - word.start) / (word.end - word.start);
+  }
 
   @override
   State<KaraokeText> createState() => KaraokeTextState();
@@ -697,10 +697,10 @@ class _KaraokePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     ahead.paint(canvas, Offset.zero);
-    final fractions = KaraokeText.progress(words, now.value);
-    final clip = Path();
+    final position = now.value;
+    Path? clip;
     for (var i = 0; i < words.length; i++) {
-      final f = fractions[i];
+      final f = KaraokeText._wordProgress(words[i], position);
       if (f > 0) {
         // A word can wrap onto the next line: fill its pieces in order.
         final (:boxes, :width) = _wordBoxes[i];
@@ -709,12 +709,13 @@ class _KaraokePainter extends CustomPainter {
           if (left <= 0) break;
           final w = (b.right - b.left).clamp(0.0, left);
           // A little taller than the line, so no stroke is cut.
-          clip.addRect(
+          (clip ??= Path()).addRect(
               Rect.fromLTRB(b.left, b.top - 4, b.left + w, b.bottom + 4));
           left -= w;
         }
       }
     }
+    if (clip == null) return;
     canvas.save();
     canvas.clipPath(clip);
     sung.paint(canvas, Offset.zero);

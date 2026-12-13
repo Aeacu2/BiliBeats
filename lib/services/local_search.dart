@@ -17,44 +17,47 @@ import 'track_credit.dart';
 class LocalSearch {
   LocalSearch._();
 
+  static final RegExp _whitespace = RegExp(r'\s+');
+
   static List<Track> search(Iterable<Track> tracks, String query) {
     final terms = query
-        .split(RegExp(r'\s+'))
+        .split(_whitespace)
         .map(normalize)
         .where((term) => term.isNotEmpty)
         .toList();
     if (terms.isEmpty) return const [];
 
-    final scored = <({Track track, int score, int order})>[];
-    var order = 0;
+    // Sort distinct scores only. Appending to each group keeps library
+    // order among ties, including broad searches with many matching rows.
+    final byScore = <int, List<Track>>{};
+    final revision = TrackCredit.revision;
     for (final track in tracks) {
-      final score = _score(track, terms);
-      if (score > 0) scored.add((track: track, score: score, order: order));
-      order++;
+      final score = _score(track, terms, revision);
+      if (score > 0) (byScore[score] ??= []).add(track);
     }
 
-    scored.sort((a, b) {
-      final byScore = b.score.compareTo(a.score);
-      return byScore != 0 ? byScore : a.order.compareTo(b.order);
-    });
-    return [for (final hit in scored) hit.track];
+    final scores = byScore.keys.toList()..sort();
+    return [for (final score in scores.reversed) ...byScore[score]!];
   }
 
-  static final Expando<({String title, String raw})> _names = Expando();
-  static final Map<String, String> _artists = {};
+  static final Expando<
+          ({String title, String raw, String artist, int revision})> _fields =
+      Expando();
 
   /// 0 when some term matches nothing.
-  static int _score(Track track, List<String> terms) {
-    // Normalised once per track, not once per keystroke.
-    final names = _names[track] ??= (
-      title: normalize(track.title),
-      raw: normalize(track.rawTitle),
-    );
-    final title = names.title;
-    final raw = names.raw;
-    final credit = TrackCredit.artistOf(track);
-    if (_artists.length > 4000) _artists.clear();
-    final artist = _artists[credit] ??= normalize(credit);
+  static int _score(Track track, List<String> terms, int revision) {
+    var fields = _fields[track];
+    if (fields == null || fields.revision != revision) {
+      final title = fields?.title ?? normalize(track.title);
+      fields = _fields[track] = (
+        title: title,
+        raw: fields?.raw ??
+            (track.title == track.rawTitle ? title : normalize(track.rawTitle)),
+        artist: normalize(TrackCredit.artistOf(track)),
+        revision: revision,
+      );
+    }
+    final (:title, :raw, :artist, revision: _) = fields;
 
     var total = 0;
     for (final term in terms) {

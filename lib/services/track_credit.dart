@@ -7,10 +7,17 @@ class TrackCredit {
   TrackCredit._();
 
   static final Map<String, String> _cache = {};
+  static int _revision = 0;
+
+  /// Changes when derived artist credits may have changed.
+  static int get revision => _revision;
 
   /// Forgets parsed credits; call when what the parser knows has changed
   /// ([LyricsEngine.knownArtists]).
-  static void reset() => _cache.clear();
+  static void reset() {
+    _cache.clear();
+    _revision++;
+  }
 
   /// A song that has been named carries its artist in [Track.uploader].
   /// For an untouched download that field is only the UP主, so the video

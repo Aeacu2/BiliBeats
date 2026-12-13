@@ -303,10 +303,23 @@ class BilibiliSdk {
     return null;
   }
 
-  /// One of the video endpoints (`view`, `view/detail/tag`). The plain form
-  /// is tried first; when risk control refuses it (412) the WBI-signed form,
-  /// sent as an identified device, usually still answers.
-  static Future<String?> _viewBody(
+  static final Map<(String, String, String), Future<String?>> _viewsInFlight =
+      {};
+
+  /// A video lookup can serve several simultaneous callers, including
+  /// downloads and automatic naming for the same video.
+  static Future<String?> _viewBody(String path, String paramKey, String id) {
+    final key = (path, paramKey, id);
+    return _viewsInFlight.putIfAbsent(
+      key,
+      () => _fetchViewBody(path, paramKey, id).whenComplete(() {
+        _viewsInFlight.remove(key);
+      }),
+    );
+  }
+
+  /// The plain endpoint is tried first, with the signed endpoint as fallback.
+  static Future<String?> _fetchViewBody(
       String path, String paramKey, String id) async {
     final plain = await _httpGet('$_baseUrl/x/web-interface/$path'
         '?$paramKey=${Uri.encodeQueryComponent(id)}');
@@ -497,7 +510,7 @@ class BilibiliSdk {
     );
     // Half an answer (one request failed) is used but not kept.
     if (hints.complete) {
-      if (_hintsMemo.length > 300) _hintsMemo.clear();
+      if (_hintsMemo.length >= 300) _hintsMemo.remove(_hintsMemo.keys.first);
       _hintsMemo[memoKey] = hints;
     }
     return hints;
@@ -508,7 +521,8 @@ class BilibiliSdk {
   // ---------------------------------------------------------------------------
 
   static final Map<String, Subtitles?> _subtitlesMemo = {};
-  static BiliAccount? _subtitleAccount;
+  static final Map<String, Future<Subtitles?>> _subtitlesInFlight = {};
+  static int? _subtitleRevision;
 
   /// The subtitles of one part of [bvid]: the uploader's own when there are
   /// any, else Bilibili's speech recognition; Chinese first. Null when the
@@ -522,22 +536,34 @@ class BilibiliSdk {
     // Bilibili gives subtitles to logged-in viewers only.
     await BiliAccountStore.ensureLoaded();
     final account = BiliAccountStore.current.value;
-    if (!identical(account, _subtitleAccount)) {
+    final revision = BiliAccountStore.revision;
+    if (revision != _subtitleRevision) {
       _subtitlesMemo.clear();
-      _subtitleAccount = account;
+      _subtitlesInFlight.clear();
+      _subtitleRevision = revision;
     }
     if (account == null) return null;
     final key = '$bvid/$cid';
     if (_subtitlesMemo.containsKey(key)) return _subtitlesMemo[key];
+    return _subtitlesInFlight.putIfAbsent(
+      key,
+      () => _fetchSubtitles(bvid, cid, key, account, revision).whenComplete(() {
+        if (revision == _subtitleRevision) _subtitlesInFlight.remove(key);
+      }),
+    );
+  }
+
+  static Future<Subtitles?> _fetchSubtitles(String bvid, int cid, String key,
+      BiliAccount account, int revision) async {
     try {
       var part = cid;
       if (part == 0) {
         final view = _dataOf(await _viewBody('view', 'bvid', bvid));
         if (view is Map && view['cid'] is int) part = view['cid'] as int;
       }
-      if (part == 0) return null;
-      final list = await _playerSubtitles(bvid, part);
-      if (list == null) return null;
+      if (part == 0 || revision != BiliAccountStore.revision) return null;
+      final list = await _playerSubtitles(bvid, part, account, revision);
+      if (list == null || revision != BiliAccountStore.revision) return null;
       final chosen = pickSubtitle(list);
       Subtitles? found;
       if (chosen != null) {
@@ -551,8 +577,10 @@ class BilibiliSdk {
           ai: isAiSubtitle(chosen),
         );
       }
-      if (!identical(BiliAccountStore.current.value, account)) return null;
-      if (_subtitlesMemo.length > 200) _subtitlesMemo.clear();
+      if (revision != BiliAccountStore.revision) return null;
+      if (_subtitlesMemo.length >= 200) {
+        _subtitlesMemo.remove(_subtitlesMemo.keys.first);
+      }
       return _subtitlesMemo[key] = found;
     } catch (e) {
       debugPrint('Subtitles of $bvid failed: $e');
@@ -562,8 +590,9 @@ class BilibiliSdk {
 
   /// The player's subtitle list for one part; null when it could not be
   /// asked.
-  static Future<List<Map>?> _playerSubtitles(String bvid, int cid) async {
-    final cookies = await _withAccount();
+  static Future<List<Map>?> _playerSubtitles(
+      String bvid, int cid, BiliAccount account, int revision) async {
+    final cookies = await _withAccount(account: account);
     Future<String?> signed() async {
       try {
         final params = await WbiSigner.signParams({
@@ -571,6 +600,7 @@ class BilibiliSdk {
           'cid': cid,
           ...FingerprintService.getDmImgParams(),
         });
+        if (revision != BiliAccountStore.revision) return null;
         final query = params.entries
             .map((e) => '${e.key}=${Uri.encodeComponent(e.value.toString())}')
             .join('&');
@@ -583,6 +613,7 @@ class BilibiliSdk {
     }
 
     var data = _dataOf(await signed());
+    if (revision != BiliAccountStore.revision) return null;
     data ??= _dataOf(await _httpGet('$_baseUrl/x/player/v2?bvid=$bvid&cid=$cid',
         cookies: cookies));
     if (data is! Map) return null;
@@ -642,12 +673,12 @@ class BilibiliSdk {
   // ---------------------------------------------------------------------------
 
   /// The device fingerprint and, when logged in, the session.
-  static Future<String> _withAccount() async {
+  static Future<String> _withAccount({BiliAccount? account}) async {
     final device = await FingerprintService.getCookieString();
-    final account = await BiliAccountStore.cookies();
+    final session = account?.cookies ?? await BiliAccountStore.cookies();
     return [
       if (device.isNotEmpty) device,
-      if (account != null && account.isNotEmpty) account,
+      if (session != null && session.isNotEmpty) session,
     ].join('; ');
   }
 

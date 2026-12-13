@@ -6,6 +6,7 @@ import 'package:bilibeats/services/audio_player_handler.dart';
 import 'package:bilibeats/services/local_search.dart';
 import 'package:bilibeats/services/lyrics_engine.dart';
 import 'package:bilibeats/services/recommendation_engine.dart';
+import 'package:bilibeats/services/track_credit.dart';
 import 'package:bilibeats/models/playlist.dart';
 import 'package:bilibeats/models/track.dart';
 import 'package:bilibeats/widgets/marquee_text.dart';
@@ -649,6 +650,29 @@ void main() {
       expect(ids('ＧＥＭ'), ['2']);
       expect(ids('光年 之外'), ['2']);
       expect(ids('live'), ['1']);
+    });
+
+    test('equal scores keep the order of the supplied library', () {
+      final songs = [t('b', 'Sunset', 'Artist'), t('a', 'Sunrise', 'Artist')];
+      expect(
+        LocalSearch.search(songs, 'sun').map((track) => track.id),
+        ['b', 'a'],
+      );
+    });
+
+    test('cached search credits follow changes to known artists', () {
+      final song = t('a', '周深大鱼 无损', '匿名UP主');
+      addTearDown(() {
+        LyricsEngine.knownArtists = const [];
+        TrackCredit.reset();
+      });
+      LyricsEngine.knownArtists = const [];
+      TrackCredit.reset();
+      expect(LocalSearch.search([song], '匿名UP主'), [song]);
+
+      LyricsEngine.knownArtists = ['周深'];
+      TrackCredit.reset();
+      expect(LocalSearch.search([song], '匿名UP主'), isEmpty);
     });
 
     test('an empty query matches nothing', () {

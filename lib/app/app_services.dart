@@ -28,15 +28,17 @@ class AppServices {
       if (identical(previous.handler, handler)) return;
       previous.lyrics.dispose();
       previous.recommendations.dispose();
-      previous.onlineSearch.dispose();
+      previous._onlineSearch?.dispose();
     }
     _instance = AppServices._(handler);
   }
 
   final BiliBeatsAudioHandler handler;
   final LyricsController lyrics;
-  final OnlineSearchController onlineSearch = OnlineSearchController();
   final RecommendationsController recommendations = RecommendationsController();
+  OnlineSearchController? _onlineSearch;
 
+  OnlineSearchController get onlineSearch =>
+      _onlineSearch ??= OnlineSearchController();
   LibraryController get library => LibraryController.instance;
 }

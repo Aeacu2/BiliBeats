@@ -103,8 +103,6 @@ class CachedCoverImage extends StatefulWidget {
   State<CachedCoverImage> createState() => _CachedCoverImageState();
 }
 
-enum _CoverStatus { loading, ready, failed }
-
 typedef _CoverRequest = ({String url, int width, int height});
 
 class _CachedCoverImageState extends State<CachedCoverImage> {
@@ -121,7 +119,6 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   static final Map<String, Future<File?>> _inFlight = {};
 
   File? _file;
-  _CoverStatus _status = _CoverStatus.loading;
   _CoverRequest? _request;
   Object? _loadToken;
 
@@ -147,13 +144,12 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
 
   void _updateRequest() {
     if (!_hasValidDimensions) {
-      if (_request == null && _status == _CoverStatus.failed) return;
+      if (_request == null) return;
       _request = null;
       _loadToken = Object();
       _retryTimer?.cancel();
       _retries = 0;
       _file = null;
-      _status = _CoverStatus.failed;
       return;
     }
     final dpr = _safeDpr(MediaQuery.devicePixelRatioOf(context));
@@ -173,15 +169,10 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     final cached = _known[request];
     if (cached != null) {
       _file = cached;
-      _status = _CoverStatus.ready;
     } else if (request.url.isEmpty) {
       _file = null;
-      _status = _CoverStatus.failed;
     } else {
-      if (urlChanged || _file == null) {
-        _file = null;
-        _status = _CoverStatus.loading;
-      }
+      if (urlChanged) _file = null;
       unawaited(_loadImage(request, token));
     }
   }
@@ -201,10 +192,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
 
   void _settle(_CoverRequest request, Object token, File? file) {
     if (!mounted || token != _loadToken) return;
-    setState(() {
-      _file = file;
-      _status = file == null ? _CoverStatus.failed : _CoverStatus.ready;
-    });
+    if (_file?.path != file?.path) setState(() => _file = file);
     // A cover that could not be fetched (a moment offline) is tried again
     // while it is still on screen, a couple of times.
     _retryTimer?.cancel();
@@ -436,7 +424,6 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
 
   @override
   Widget build(BuildContext context) {
-    final validDims = _hasValidDimensions;
     final boxW = widget.width.isFinite && widget.width > 0 ? widget.width : 0.0;
     final boxH =
         widget.height.isFinite && widget.height > 0 ? widget.height : 0.0;
@@ -449,59 +436,42 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     // the source, and CDN thumbnails already arrive at the requested square.
     const headroom = 16 / 9;
 
-    late final Widget child;
-    if (!validDims) {
+    final file = _file;
+    final Widget child;
+    if (file == null) {
       child = _buildPlaceholder(boxW, boxH);
     } else {
-      switch (_status) {
-        case _CoverStatus.ready:
-          final file = _file!;
-          final deleteIfCached = !CachedCoverImage.isLocalPath(widget.url);
-          final cacheW =
-              (widget.width * dpr * headroom).round().clamp(1, _maxCacheDim);
-          final cacheH =
-              (widget.height * dpr * headroom).round().clamp(1, _maxCacheDim);
-          final provider = ResizeImage(
-            FileImage(file),
-            width: cacheW,
-            height: cacheH,
-            policy: ResizeImagePolicy.fit,
+      final deleteIfCached = !CachedCoverImage.isLocalPath(widget.url);
+      final provider = ResizeImage(
+        FileImage(file),
+        width: (boxW * dpr * headroom).round().clamp(1, _maxCacheDim),
+        height: (boxH * dpr * headroom).round().clamp(1, _maxCacheDim),
+        policy: ResizeImagePolicy.fit,
+      );
+      child = Image(
+        // Preserve the aspect ratio of local and non-CDN covers at decode
+        // time so BoxFit.cover can crop them without stretching.
+        image: provider,
+        width: boxW,
+        height: boxH,
+        fit: widget.fit,
+        gaplessPlayback: true,
+        errorBuilder: (context, error, stackTrace) {
+          _handleDecodeError(
+            file,
+            provider,
+            deleteIfCached: deleteIfCached,
           );
-          child = Image(
-            // Not `Image.file(cacheWidth:, cacheHeight:)`: passing both forces
-            // an exact-size decode, which *stretches* anything whose aspect
-            // ratio is not the box's. Bilibili's CDN hands back a square crop so
-            // list thumbnails looked right, but a custom cover picked from disk
-            // (or any URL the CDN does not resize) was squashed into the square
-            // album art on the player page. `fit` preserves the aspect ratio and
-            // lets [BoxFit.cover] do the cropping, as it does everywhere else.
-            image: provider,
-            width: boxW,
-            height: boxH,
-            fit: widget.fit,
-            gaplessPlayback: true,
-            errorBuilder: (context, error, stackTrace) {
-              _handleDecodeError(
-                file,
-                provider,
-                deleteIfCached: deleteIfCached,
-              );
-              return _buildPlaceholder(boxW, boxH);
-            },
-          );
-        case _CoverStatus.failed:
-        case _CoverStatus.loading:
-          // Missing artwork looks like artwork still loading: it never
-          // invents colour that competes with real covers.
-          child = _buildPlaceholder(boxW, boxH);
-      }
+          return _buildPlaceholder(boxW, boxH);
+        },
+      );
     }
 
     return AnimatedSwitcher(
       duration: AppMotion.durationOf(context, AppMotion.fast),
       switchInCurve: AppMotion.standard,
       child: SizedBox(
-        key: ValueKey(validDims ? _status : _CoverStatus.failed),
+        key: ValueKey(file != null),
         width: boxW,
         height: boxH,
         child: child,

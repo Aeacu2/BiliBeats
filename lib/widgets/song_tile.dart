@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../app/app_services.dart';
@@ -246,11 +247,13 @@ class _SelectedState<T> extends State<_Selected<T>> {
   @override
   void didUpdateWidget(covariant _Selected<T> old) {
     super.didUpdateWidget(old);
-    for (final l in old.listenables) {
-      l.removeListener(_changed);
-    }
-    for (final l in widget.listenables) {
-      l.addListener(_changed);
+    if (!listEquals(old.listenables, widget.listenables)) {
+      for (final l in old.listenables) {
+        l.removeListener(_changed);
+      }
+      for (final l in widget.listenables) {
+        l.addListener(_changed);
+      }
     }
     // A recycled row may now show another song.
     _value = widget.select();

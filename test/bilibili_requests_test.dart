@@ -52,6 +52,46 @@ void main() {
     expect(requests, 4);
   });
 
+  test('part hints and direct lookup share public video metadata', () async {
+    const bvid = 'BV1CrossPart';
+    final response = Completer<void>();
+    final requests = <String, int>{};
+    BilibiliSdk.requestWith = (url, {cookies}) async {
+      final path = Uri.parse(url).path;
+      requests.update(path, (count) => count + 1, ifAbsent: () => 1);
+      await response.future;
+      return jsonEncode({
+        'code': 0,
+        'data': switch (path) {
+          '/x/web-interface/view' => {
+              'bvid': bvid,
+              'title': 'Direct match',
+              'desc': 'Shared description',
+            },
+          '/x/web-interface/view/detail/tag' => [],
+          _ => {},
+        },
+      });
+    };
+    addTearDown(() => BilibiliSdk.requestWith = null);
+
+    final first = BilibiliSdk.fetchVideoHints(bvid, cid: 1);
+    final second = BilibiliSdk.fetchVideoHints(bvid, cid: 2);
+    final direct = BilibiliSdk.fetchVideoInfo(bvid);
+    response.complete();
+
+    for (final result in await Future.wait([first, second])) {
+      expect(result.description, 'Shared description');
+      expect(result.complete, isTrue);
+    }
+    expect((await direct).single.title, 'Direct match');
+    expect(requests, {
+      '/x/web-interface/view': 1,
+      '/x/web-interface/view/detail/tag': 1,
+      '/x/player/wbi/v2': 2,
+    });
+  });
+
   group('video ids in a search', () {
     test('a BV number is found alone, in a link and in share text', () {
       expect(BilibiliSdk.extractBvOrAvId('BV1xx411c7mD'), 'BV1xx411c7mD');

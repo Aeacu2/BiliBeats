@@ -89,12 +89,6 @@ class LibraryController extends ChangeNotifier {
 
   bool isFavorite(String id) => _favoriteIds.contains(id);
 
-  /// User playlists (everything except 收藏).
-  List<Playlist> get userPlaylists => [
-        for (final p in _playlists)
-          if (p.id != Playlist.favoritesId) p
-      ];
-
   /// The subset of [tracks] that can play right now, in order.
   List<Track> playableOf(List<Track> tracks) => [
         for (final t in tracks)
@@ -144,9 +138,12 @@ class LibraryController extends ChangeNotifier {
 
   /// Most listened to first; songs heard equally often, latest first.
   List<Track> _byPlayCount() {
-    final byLast = _byLastPlayed();
-    final order = {for (var i = 0; i < byLast.length; i++) byLast[i].id: i};
-    return byLast
+    final order = {
+      for (var i = 0; i < _downloaded.length; i++)
+        _downloaded[i].id: _recent.length + i,
+      for (var i = 0; i < _recent.length; i++) _recent[i].id: i,
+    };
+    return List.of(_downloaded)
       ..sort((a, b) {
         final byCount =
             (_plays[b.id]?.count ?? 0).compareTo(_plays[a.id]?.count ?? 0);
@@ -157,21 +154,18 @@ class LibraryController extends ChangeNotifier {
   List<Track>? _sortedSource;
   LibrarySort? _sortedBy;
 
-  /// [downloaded] in the chosen [sort] order (cached until either changes).
-  /// Every song played replaces [recent] and the play counts; only the
-  /// orders that read them are worked out again for it.
+  /// [downloaded] in the chosen [sort] order, cached until its inputs change.
   List<Track> get sortedDownloaded {
     final cached = _sortedCache;
-    final byListening = switch (_sort) {
-      LibrarySort.recent || LibrarySort.title || LibrarySort.artist => false,
-      _ => true,
-    };
+    final usesRecent =
+        _sort == LibrarySort.played || _sort == LibrarySort.mostPlayed;
+    final usesPlays =
+        _sort == LibrarySort.mostPlayed || _sort == LibrarySort.forgotten;
     if (cached != null &&
         identical(_sortedSource, _downloaded) &&
         _sortedBy == _sort &&
-        (!byListening ||
-            identical(_sortedRecent, _recent) &&
-                identical(_sortedPlays, _plays))) {
+        (!usesRecent || identical(_sortedRecent, _recent)) &&
+        (!usesPlays || identical(_sortedPlays, _plays))) {
       return cached;
     }
     // Lower-cased once per song, not once per comparison.
@@ -193,8 +187,8 @@ class LibraryController extends ChangeNotifier {
         }),
     };
     _sortedSource = _downloaded;
-    _sortedRecent = _recent;
-    _sortedPlays = _plays;
+    _sortedRecent = usesRecent ? _recent : null;
+    _sortedPlays = usesPlays ? _plays : null;
     _sortedBy = _sort;
     return _sortedCache = identical(sorted, _downloaded)
         ? _downloaded
@@ -402,16 +396,23 @@ class LibraryController extends ChangeNotifier {
 
   Future<void> _loadRecent() async {
     final seq = ++_recentSeq;
-    final recent = await DatabaseService.getRecentlyPlayed();
-    final plays = await DatabaseService.getPlayStats();
-    if (_disposed || seq <= _recentAppliedSeq) return;
-    _recentAppliedSeq = seq;
-    final recentChanged = !_sameTrackInstances(_recent, recent);
-    final playsChanged = !_samePlays(_plays, plays);
-    if (!recentChanged && !playsChanged) return;
-    if (recentChanged) _recent = List.unmodifiable(recent);
-    if (playsChanged) _plays = plays;
-    _notify();
+    try {
+      final (recent, plays) = await (
+        DatabaseService.getRecentlyPlayed(),
+        DatabaseService.getPlayStats(),
+      ).wait;
+      if (_disposed || seq <= _recentAppliedSeq) return;
+      _recentAppliedSeq = seq;
+      final recentChanged = !_sameTrackInstances(_recent, recent);
+      final playsChanged = !_samePlays(_plays, plays);
+      if (!recentChanged && !playsChanged) return;
+      if (recentChanged) _recent = List.unmodifiable(recent);
+      if (playsChanged) _plays = plays;
+      _notify();
+    } catch (error, stack) {
+      if (_disposed || seq <= _recentAppliedSeq) return;
+      ErrorLog.record(error, stack, context: 'LibraryController._loadRecent');
+    }
   }
 
   @override

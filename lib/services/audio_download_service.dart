@@ -978,10 +978,14 @@ class AudioDownloadService {
       existing = 0;
     }
 
-    final req = await _client.getUrl(Uri.parse(url)).timeout(
-          const Duration(seconds: 15),
-          onTimeout: () => throw TimeoutException('CDN connect timeout'),
-        );
+    const requestTimeout = Duration(seconds: 15);
+    final req =
+        await openHttpRequest(_client.getUrl(Uri.parse(url)), requestTimeout);
+    if (_cancelled.contains(trackId)) {
+      req.done.ignore();
+      req.abort();
+      throw const DownloadCancelled();
+    }
     req.headers.set('Referer', 'https://www.bilibili.com/');
     req.headers.set('User-Agent', kBiliUserAgent);
     req.headers.set('Accept', '*/*');
@@ -991,22 +995,14 @@ class AudioDownloadService {
       req.headers.set('If-Range', known.validator);
     }
 
-    // An abandoned request would keep its connection: the pool holds four
-    // per host, and a fifth request then waits for ever.
-    final res = await req.close().timeout(
-      const Duration(seconds: 15),
-      onTimeout: () {
-        req.abort();
-        throw TimeoutException('CDN close timeout');
-      },
-    );
+    final res = await closeHttpRequest(req, requestTimeout);
 
     // 416: nothing lies beyond what is on disk. That is a finished file
     // (e.g. a crash between the last byte and the rename) only when the
     // origin confirms both the representation and its full length.
     if (res.statusCode == HttpStatus.requestedRangeNotSatisfiable &&
         known != null) {
-      await res.listen((_) {}).cancel();
+      await discardHttpBody(res);
       final range = _unsatisfiedRange
           .firstMatch(res.headers.value(HttpHeaders.contentRangeHeader) ?? '');
       if (known.total == existing &&
@@ -1020,7 +1016,7 @@ class AudioDownloadService {
     }
     if (res.statusCode != HttpStatus.ok &&
         res.statusCode != HttpStatus.partialContent) {
-      await res.listen((_) {}).cancel();
+      await discardHttpBody(res);
       throw Exception('CDN HTTP ${res.statusCode}');
     }
     // A signed CDN link that has expired answers 200 with an HTML/JSON error
@@ -1028,7 +1024,7 @@ class AudioDownloadService {
     // track that cannot play.
     final contentType = res.headers.contentType?.mimeType ?? '';
     if (contentType.startsWith('text/') || contentType.contains('json')) {
-      await res.listen((_) {}).cancel();
+      await discardHttpBody(res);
       throw Exception('CDN 返回了非音频内容 ($contentType)');
     }
 
@@ -1054,7 +1050,7 @@ class AudioDownloadService {
           validator == known.validator;
       if (!same) {
         // Not read: the body is the tail of some other file.
-        await res.listen((_) {}).cancel();
+        await discardHttpBody(res);
         await _discardPart(part, note);
         return null;
       }
@@ -1063,7 +1059,7 @@ class AudioDownloadService {
       mode = FileMode.append;
     } else if (res.statusCode == HttpStatus.partialContent) {
       // A range nobody asked for.
-      await res.listen((_) {}).cancel();
+      await discardHttpBody(res);
       throw Exception('CDN 返回了未请求的分段内容');
     } else {
       // 200: the whole file, from the first byte — a fresh download, or a
@@ -1089,7 +1085,7 @@ class AudioDownloadService {
     try {
       file = await part.open(mode: mode);
     } catch (_) {
-      await res.listen((_) {}).cancel();
+      await discardHttpBody(res);
       rethrow;
     }
     var lastEmitted = received;

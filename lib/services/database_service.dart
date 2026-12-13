@@ -107,6 +107,7 @@ class DatabaseService {
   static const String _playsFile = 'bilibeat_plays.json';
 
   static final List<Track> _downloadedTracks = [];
+  static final Map<String, Track> _downloadedById = {};
   static final List<Track> _recentlyPlayed = [];
 
   /// Track id -> how often and when it was last really listened to.
@@ -231,6 +232,13 @@ class DatabaseService {
       }
     } catch (e) {
       debugPrint('DatabaseService _ensureLoaded error: $e');
+    } finally {
+      // Keep the first copy if an older file lists the same ID twice.
+      _downloadedById
+        ..clear()
+        ..addEntries(
+          _downloadedTracks.reversed.map((t) => MapEntry(t.id, t)),
+        );
     }
   }
 
@@ -627,6 +635,10 @@ class DatabaseService {
 
   static Iterable<Track> _everyCopy() sync* {
     yield* _downloadedTracks;
+    yield* _playlistAndHistoryCopies();
+  }
+
+  static Iterable<Track> _playlistAndHistoryCopies() sync* {
     for (final p in _playlists) {
       yield* p.tracks;
     }
@@ -638,7 +650,9 @@ class DatabaseService {
   static Track? _knownCopy(Track track) => _knownCopyById(track.id);
 
   static Track? _knownCopyById(String id) {
-    for (final t in _everyCopy()) {
+    final download = _downloadedById[id];
+    if (download != null) return download;
+    for (final t in _playlistAndHistoryCopies()) {
       if (t.id == id) return t;
     }
     return null;
@@ -683,8 +697,12 @@ class DatabaseService {
     for (final playlist in _playlists) {
       if (patch(playlist.tracks)) playlists = true;
     }
+    final downloaded = patch(_downloadedTracks);
+    if (downloaded) {
+      _downloadedById[id] = _downloadedTracks.firstWhere((t) => t.id == id);
+    }
     return (
-      downloaded: patch(_downloadedTracks),
+      downloaded: downloaded,
       playlists: playlists,
       history: patch(_recentlyPlayed),
     );
@@ -782,10 +800,7 @@ class DatabaseService {
   /// The library's copy of the download [id], without copying the library.
   static Future<Track?> downloadedTrack(String id) async {
     await _ensureLoaded();
-    for (final t in _downloadedTracks) {
-      if (t.id == id) return t;
-    }
-    return null;
+    return _downloadedById[id];
   }
 
   /// Registers [track] as available offline.
@@ -803,15 +818,16 @@ class DatabaseService {
       {bool restoring = false}) async {
     await _ensureLoaded();
     if (tracks.isEmpty) return const [];
-    final known = _knownCopies();
-    final existing = {for (final t in _downloadedTracks) t.id};
+    Map<String, Track>? known;
     final saved = <Track>[];
     for (final track in tracks) {
-      if (!existing.add(track.id)) continue;
+      if (_downloadedById.containsKey(track.id)) continue;
       // Downloaded again after 删除下载: playlists and history kept the song as
       // the listener (or the matcher) named it, and that is the copy to bring
       // back, not the raw video the search result describes.
-      final kept = known[track.id];
+      final kept = tracks.length == 1
+          ? _knownCopyById(track.id)
+          : (known ??= _knownCopies())[track.id];
       final Track resolved;
       if (kept != null && kept.isNamed) {
         resolved = kept.copyWith(loudness: track.loudness ?? kept.loudness);
@@ -820,10 +836,10 @@ class DatabaseService {
       } else {
         resolved = track;
       }
-      _downloadedTracks.insert(0, resolved);
-      known.putIfAbsent(track.id, () => resolved);
+      _downloadedById[track.id] = resolved;
       saved.add(resolved);
     }
+    _downloadedTracks.insertAll(0, saved.reversed);
     if (restoring) {
       // A retry must save even the tracks an earlier attempt put in memory.
       await StoreFiles.write(
@@ -845,6 +861,7 @@ class DatabaseService {
     await _ensureLoaded();
     await AudioDownloadService.delete(track, afterDelete: () async {
       _downloadedTracks.removeWhere((t) => t.id == track.id);
+      _downloadedById.remove(track.id);
       _downloadRemovedController.add({track.id});
       // Playlists holding the song by id now write it in full — before the
       // list that id pointed into stops holding it.
@@ -992,18 +1009,6 @@ class DatabaseService {
     await _persistPlaylists();
   }
 
-  /// Moves a track within a playlist. Both indices are final positions —
-  /// `onReorderItem` already accounts for the removal, unlike the deprecated
-  /// `onReorder`, whose newIndex needed adjusting by hand.
-  static Future<void> reorderPlaylist(
-          String playlistId, int oldIndex, int newIndex) =>
-      _editTracks(playlistId, (tracks) {
-        if (oldIndex < 0 || oldIndex >= tracks.length) return false;
-        final track = tracks.removeAt(oldIndex);
-        tracks.insert(newIndex.clamp(0, tracks.length), track);
-        return true;
-      });
-
   /// Moves the selected track beside its drop target in the current playlist.
   /// Changes made while the row was being dragged can shift either index.
   static Future<void> movePlaylistTrack(
@@ -1035,6 +1040,12 @@ class DatabaseService {
           String playlistId, List<Track> tracks) =>
       _editTracks(playlistId, (list) {
         if (tracks.isEmpty) return false;
+        if (tracks.length == 1) {
+          final track = tracks.single;
+          if (list.any((t) => t.id == track.id)) return false;
+          list.insert(0, _knownCopy(track) ?? track);
+          return true;
+        }
         final known = _knownCopies();
         final have = {for (final t in list) t.id};
         final toAdd = [

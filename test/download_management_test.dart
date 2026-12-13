@@ -2,15 +2,22 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bilibeats/app/app_services.dart';
 import 'package:bilibeats/models/track.dart';
 import 'package:bilibeats/services/audio_download_service.dart';
+import 'package:bilibeats/services/audio_player_handler.dart';
 import 'package:bilibeats/services/bilibili_sdk.dart';
 import 'package:bilibeats/services/database_service.dart';
 import 'package:bilibeats/services/download_manager.dart';
+import 'package:bilibeats/state/library_controller.dart';
 import 'package:bilibeats/utils/format.dart';
+import 'package:bilibeats/widgets/song_tile.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'audio_test_harness.dart';
+import 'fake_audio_player.dart';
+import 'player_page_harness.dart' show pumpUntil;
 
 final class _BlockedDelete extends IOOverrides {
   final String audioPath;
@@ -98,6 +105,51 @@ void main() {
 
     expect(progress.any((fraction) => fraction > 0), isTrue);
     expect(overview, [1, 0]);
+  });
+
+  testWidgets('a visible song follows download completion and deletion',
+      (tester) async {
+    const name = 'dm-song-tile';
+    final track = t(name);
+    final gate = Completer<void>();
+    server.serveGated(name, gate, List.filled(256 * 1024, 1));
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete();
+    });
+    final handler = BiliBeatsAudioHandler(
+      player: FakeAudioPlayer(),
+      manageAudioSession: false,
+    );
+    AppServices.init(handler);
+    await tester.runAsync(LibraryController.instance.reload);
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: SongTile(
+      track: track.copyWith(coverUrl: ''),
+    ))));
+    expect(find.byTooltip('下载'), findsOneWidget);
+
+    late final Future<void> download;
+    await tester.runAsync(() async {
+      download = DownloadManager.instance.startDownload(track);
+      await waitFor(() => server.requested.contains(name));
+    });
+    await tester.pump();
+    expect(find.byTooltip('下载中'), findsOneWidget);
+
+    await tester.runAsync(() async {
+      gate.complete();
+      await download;
+    });
+    final menu = find.byTooltip('更多');
+    await pumpUntil(tester, () => menu.evaluate().isNotEmpty);
+    expect(find.byTooltip('下载'), findsNothing);
+
+    await tester.runAsync(() => DatabaseService.removeDownloadedTrack(track));
+    await pumpUntil(tester, () => find.byTooltip('下载').evaluate().isNotEmpty);
+    expect(menu, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(handler.dispose);
   });
 
   test('cancelling during the initial file check does not start a download',

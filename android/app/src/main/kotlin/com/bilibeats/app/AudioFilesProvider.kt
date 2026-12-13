@@ -89,9 +89,9 @@ class AudioFilesProvider : DocumentsProvider() {
 
     /// Downloaded songs: an `.m4a` with its `.ready` marker (a partial or
     /// unverified file is not one), by track id.
-    private fun songs(): Map<String, File> {
+    private fun songs(): List<Triple<String, File, Long>> {
         val dir = audioDir()
-        val files = dir.listFiles() ?: return emptyMap()
+        val files = dir.listFiles() ?: return emptyList()
         // One listing answers every "is it whole", not a stat per song.
         val names = files.mapTo(HashSet()) { it.name }
         val ready = ArrayList<Triple<String, File, Long>>()
@@ -105,8 +105,8 @@ class AudioFilesProvider : DocumentsProvider() {
             // mutate keys mid-TimSort.
             ready.add(Triple(id, file, file.lastModified()))
         }
-        return ready.sortedByDescending { it.third }
-            .associateTo(LinkedHashMap()) { (id, file, _) -> id to file }
+        ready.sortByDescending { it.third }
+        return ready
     }
 
     /// "歌名 - 歌手" for each song the library has named, else the video's
@@ -156,8 +156,13 @@ class AudioFilesProvider : DocumentsProvider() {
     private val kinds = HashMap<String, Pair<Pair<Long, Long>, Pair<String, String>>>()
 
     @Synchronized
-    private fun kindOf(id: String, file: File): Pair<String, String> {
-        val stamp = file.lastModified() to file.length()
+    private fun kindOf(
+        id: String,
+        file: File,
+        modified: Long = file.lastModified(),
+        length: Long = file.length(),
+    ): Pair<String, String> {
+        val stamp = modified to length
         kinds[id]?.let { (cachedStamp, kind) ->
             if (cachedStamp == stamp) return kind
         }
@@ -184,26 +189,40 @@ class AudioFilesProvider : DocumentsProvider() {
         return kind
     }
 
-    /// File names, unique within the folder.
-    private fun displayNames(songs: Map<String, File>): Map<String, String> {
+    private data class SongRow(
+        val id: String,
+        val name: String,
+        val mimeType: String,
+        val length: Long,
+        val modified: Long,
+    )
+
+    /// Metadata and unique display names in listing order. Looking up one
+    /// document only needs to resolve the names that precede it.
+    private fun songRows(): Sequence<SongRow> = sequence {
         val names = names()
         val taken = HashSet<String>()
-        val out = HashMap<String, String>()
-        for ((id, file) in songs) {
-            val ext = kindOf(id, file).first
+        val nextSuffix = HashMap<String, Int>()
+        for ((id, file, modified) in songs()) {
+            val length = file.length()
+            val (ext, mimeType) = kindOf(id, file, modified, length)
             val base = (names[id] ?: id)
                 .replace(UNSAFE_NAME_CHARS, "_")
                 .take(120)
                 .ifBlank { id }
             var name = "$base.$ext"
-            var n = 2
-            while (!taken.add(name.lowercase())) {
-                name = "$base ($n).$ext"
-                n++
+            if (!taken.add(name.lowercase())) {
+                // Resume at the first suffix that this spelling has not tried.
+                val key = "$base (2).$ext".lowercase()
+                var suffix = nextSuffix[key] ?: 2
+                do {
+                    name = "$base ($suffix).$ext"
+                    suffix++
+                } while (!taken.add(name.lowercase()))
+                nextSuffix[key] = suffix
             }
-            out[id] = name
+            yield(SongRow(id, name, mimeType, length, modified))
         }
-        return out
     }
 
     private fun fileOf(documentId: String): File {
@@ -235,13 +254,13 @@ class AudioFilesProvider : DocumentsProvider() {
             .add(Document.COLUMN_FLAGS, 0)
     }
 
-    private fun addSong(cursor: MatrixCursor, id: String, file: File, name: String) {
+    private fun addSong(cursor: MatrixCursor, song: SongRow) {
         cursor.newRow()
-            .add(Document.COLUMN_DOCUMENT_ID, documentIdOf(id))
-            .add(Document.COLUMN_DISPLAY_NAME, name)
-            .add(Document.COLUMN_MIME_TYPE, kindOf(id, file).second)
-            .add(Document.COLUMN_SIZE, file.length())
-            .add(Document.COLUMN_LAST_MODIFIED, file.lastModified())
+            .add(Document.COLUMN_DOCUMENT_ID, documentIdOf(song.id))
+            .add(Document.COLUMN_DISPLAY_NAME, song.name)
+            .add(Document.COLUMN_MIME_TYPE, song.mimeType)
+            .add(Document.COLUMN_SIZE, song.length)
+            .add(Document.COLUMN_LAST_MODIFIED, song.modified)
             .add(Document.COLUMN_FLAGS, 0)
     }
 
@@ -253,8 +272,12 @@ class AudioFilesProvider : DocumentsProvider() {
             val file = fileOf(documentId)
             val id = documentId.removePrefix(FILE_PREFIX)
             // Named as in the folder listing, duplicates included.
-            val name = displayNames(songs())[id] ?: "$id.m4a"
-            addSong(cursor, id, file, name)
+            val song = songRows().firstOrNull { it.id == id } ?: run {
+                val length = file.length()
+                val modified = file.lastModified()
+                SongRow(id, "$id.m4a", kindOf(id, file, modified, length).second, length, modified)
+            }
+            addSong(cursor, song)
         }
         return cursor
     }
@@ -274,9 +297,7 @@ class AudioFilesProvider : DocumentsProvider() {
     ): Cursor {
         val cursor = MatrixCursor(projection ?: DOCUMENT_COLUMNS)
         if (parentDocumentId != FOLDER_ID) return cursor
-        val songs = songs()
-        val names = displayNames(songs)
-        for ((id, file) in songs) addSong(cursor, id, file, names[id] ?: "$id.m4a")
+        for (song in songRows()) addSong(cursor, song)
         cursor.setNotificationUri(
             context!!.contentResolver,
             DocumentsContract.buildChildDocumentsUri(

@@ -85,6 +85,22 @@ void main() {
         ['song c', 'song d', 'song a', 'song b']);
   });
 
+  test('a cached order only depends on the listening data it uses', () async {
+    final library = LibraryController.instance;
+    await library.setSort(LibrarySort.played);
+    await library.reload();
+    final recentlyPlayedOrder = library.sortedDownloaded;
+    await DatabaseService.recordPlay(track('d'));
+    await library.reload();
+    expect(library.sortedDownloaded, same(recentlyPlayedOrder));
+
+    await library.setSort(LibrarySort.forgotten);
+    final forgottenOrder = library.sortedDownloaded;
+    await DatabaseService.addRecentlyPlayed(track('d'));
+    await library.reload();
+    expect(library.sortedDownloaded, same(forgottenOrder));
+  });
+
   test('a listen counts once half the song is heard, at most four minutes', () {
     expect(PlayStat.needed(const Duration(minutes: 3)),
         const Duration(seconds: 90));

@@ -64,23 +64,19 @@ class TrackSheet extends StatefulWidget {
 
 class _TrackSheetState extends State<TrackSheet> {
   LibraryController get _library => AppServices.instance.library;
-  StreamSubscription<String>? _downloadSub;
+  final _downloads = DownloadManager.instance;
+  late Stream<String> _downloadUpdates = _updatesFor(widget.track.id);
   bool _favBusy = false;
 
-  @override
-  void initState() {
-    super.initState();
-    // The sheet stays open while a download runs: its button fills up and
-    // turns into 播放 when the file lands.
-    _downloadSub = DownloadManager.instance.updates.listen((id) {
-      if (id == widget.track.id && mounted) setState(() {});
-    });
-  }
+  Stream<String> _updatesFor(String id) =>
+      _downloads.updates.where((changedId) => changedId == id);
 
   @override
-  void dispose() {
-    _downloadSub?.cancel();
-    super.dispose();
+  void didUpdateWidget(covariant TrackSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.track.id != widget.track.id) {
+      _downloadUpdates = _updatesFor(widget.track.id);
+    }
   }
 
   /// Closes the sheet and returns a context that outlives it.
@@ -104,7 +100,7 @@ class _TrackSheetState extends State<TrackSheet> {
 
   void _download() {
     Haptics.light();
-    unawaited(DownloadManager.instance.startDownload(_latest()));
+    unawaited(_downloads.startDownload(_latest()));
   }
 
   Future<void> _toggleFavorite() async {
@@ -289,12 +285,7 @@ class _TrackSheetState extends State<TrackSheet> {
 
   /// The library's copy carries any edits made since the sheet's caller
   /// captured its [Track].
-  Track _latest() {
-    for (final track in _library.downloaded) {
-      if (track.id == widget.track.id) return track;
-    }
-    return widget.track;
-  }
+  Track _latest() => _library.downloadedTrack(widget.track.id) ?? widget.track;
 
   Widget _primary(Track track, bool downloaded) {
     if (downloaded) {
@@ -307,33 +298,38 @@ class _TrackSheetState extends State<TrackSheet> {
     if (track.isLocal) {
       return const PrimaryButton(label: '文件已删除', onPressed: null);
     }
-    final task = DownloadManager.instance.taskFor(track.id);
-    if (task != null) {
-      return PrimaryButton(
-        label: '${(task.fraction * 100).round()}%',
-        onPressed: null,
-        progress: task.fraction,
-      );
-    }
-    return Row(
-      children: [
-        Expanded(
-          child: PrimaryButton(
-            icon: Icons.play_arrow_rounded,
-            label: '下载并播放',
-            onPressed: _play,
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: PrimaryButton(
-            icon: Icons.download_rounded,
-            label: '下载',
-            secondary: true,
-            onPressed: _download,
-          ),
-        ),
-      ],
+    return StreamBuilder<String>(
+      stream: _downloadUpdates,
+      builder: (context, _) {
+        final task = _downloads.taskFor(track.id);
+        if (task != null) {
+          return PrimaryButton(
+            label: '${(task.fraction * 100).round()}%',
+            onPressed: null,
+            progress: task.fraction,
+          );
+        }
+        return Row(
+          children: [
+            Expanded(
+              child: PrimaryButton(
+                icon: Icons.play_arrow_rounded,
+                label: '下载并播放',
+                onPressed: _play,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: PrimaryButton(
+                icon: Icons.download_rounded,
+                label: '下载',
+                secondary: true,
+                onPressed: _download,
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

@@ -78,24 +78,31 @@ class SubtitleMatcher {
   /// are in the longer. Recognition splits and joins lines differently from
   /// the lyrics, so containment, not equality.
   static bool _same(Set<String> a, Set<String> b) {
-    if (a.isEmpty || b.isEmpty) return false;
     final small = a.length <= b.length ? a : b;
+    if (small.length < 2) return false;
     final large = identical(small, a) ? b : a;
-    final shared = small.where(large.contains).length;
-    return shared >= 2 && shared / small.length >= 0.6;
+    final needed = math.max(2, (small.length * 3 + 4) ~/ 5);
+    var shared = 0;
+    for (final gram in small) {
+      if (!large.contains(gram)) continue;
+      shared++;
+      if (shared == needed) return true;
+    }
+    return false;
   }
 
   static SubtitleMatch compare(Subtitles subtitles, List<LyricLine> lyrics,
       {bool timed = true}) {
-    final lyricGrams = <({int index, Set<String> grams})>[];
-    for (var j = 0; j < lyrics.length; j++) {
-      final grams = _grams(normalize(lyrics[j].text));
-      if (grams.length >= 2) lyricGrams.add((index: j, grams: grams));
+    final lyricGrams = <({double time, String text, Set<String> grams})>[];
+    for (final line in lyrics) {
+      final text = normalize(line.text);
+      final grams = _grams(text);
+      if (grams.length >= 2) {
+        lyricGrams.add((time: line.time, text: text, grams: grams));
+      }
     }
-    final distinctLyrics = {
-      for (final l in lyricGrams) normalize(lyrics[l.index].text),
-    };
     if (lyricGrams.isEmpty) return SubtitleMatch.none;
+    final distinctLyrics = {for (final line in lyricGrams) line.text};
 
     var considered = 0;
     final heard = <String>{};
@@ -109,16 +116,15 @@ class SubtitleMatcher {
       final shifts = <double>[];
       for (final l in lyricGrams) {
         if (_same(grams, l.grams)) {
-          heard.add(normalize(lyrics[l.index].text));
-          shifts.add(line.from - lyrics[l.index].time);
+          heard.add(l.text);
+          shifts.add(line.from - l.time);
         }
       }
       if (shifts.isNotEmpty) candidates.add((from: line.from, shifts: shifts));
     }
 
     final matched = candidates.length;
-    final coverage =
-        distinctLyrics.isEmpty ? 0.0 : heard.length / distinctLyrics.length;
+    final coverage = heard.length / distinctLyrics.length;
     final offset = timed ? _commonShift(candidates) : null;
     return SubtitleMatch(
       matched: matched,
@@ -135,30 +141,55 @@ class SubtitleMatcher {
       List<({double from, List<double> shifts})> candidates) {
     if (candidates.length < SubtitleMatch.minMatched) return null;
     const window = 1.0;
-    bool coversEnds(double d) =>
-        candidates.first.shifts.any((x) => (x - d).abs() <= window) &&
-        candidates.last.shifts.any((x) => (x - d).abs() <= window);
 
-    double? best;
-    var support = 0;
-    var bestCoversEnds = false;
-    for (final c in candidates) {
-      for (final d in c.shifts) {
-        var n = 0;
-        for (final other in candidates) {
-          if (other.shifts.any((x) => (x - d).abs() <= window)) n++;
-        }
-        final ends = coversEnds(d);
-        if (n > support || (n == support && ends && !bestCoversEnds)) {
-          support = n;
-          best = d;
-          bestCoversEnds = ends;
+    // Overlapping shifts from the same subtitle count once. Move a window
+    // over the sorted shifts so each occurrence enters and leaves it once.
+    final points = <({double shift, int line, int order})>[];
+    for (var i = 0; i < candidates.length; i++) {
+      for (final shift in candidates[i].shifts) {
+        if (shift.isFinite) {
+          points.add((shift: shift, line: i, order: points.length));
         }
       }
     }
+    points.sort((a, b) => a.shift.compareTo(b.shift));
+    final counts = List<int>.filled(candidates.length, 0);
+    var left = 0;
+    var right = 0;
+    var supported = 0;
+
+    double? best;
+    var bestSupport = 0;
+    var bestCoversEnds = false;
+    var bestOrder = points.length;
+    for (final point in points) {
+      final shift = point.shift;
+      while (right < points.length && points[right].shift - shift <= window) {
+        final line = points[right].line;
+        if (counts[line] == 0) supported++;
+        counts[line]++;
+        right++;
+      }
+      while (shift - points[left].shift > window) {
+        final line = points[left].line;
+        counts[line]--;
+        if (counts[line] == 0) supported--;
+        left++;
+      }
+      final ends = counts.first > 0 && counts.last > 0;
+      // Preserve the original order of subtitle lines and lyric matches when
+      // two offsets get equal support and cover the same ends.
+      final winsTie = ends == bestCoversEnds ? point.order < bestOrder : ends;
+      if (supported > bestSupport || (supported == bestSupport && winsTie)) {
+        best = shift;
+        bestSupport = supported;
+        bestCoversEnds = ends;
+        bestOrder = point.order;
+      }
+    }
     if (best == null ||
-        support < SubtitleMatch.minMatched ||
-        support / candidates.length < 0.75 ||
+        bestSupport < SubtitleMatch.minMatched ||
+        bestSupport / candidates.length < 0.75 ||
         !bestCoversEnds) {
       return null;
     }
@@ -193,7 +224,7 @@ class SubtitleMatcher {
   static bool looksSung(Subtitles subtitles) {
     final lines = [
       for (final l in subtitles.lines)
-        if (normalize(l.text).length >= 3) normalize(l.text),
+        if (normalize(l.text) case final text when text.length >= 3) text,
     ];
     if (lines.length < 8 || lines.toSet().length < 6) return false;
     // Talk runs in long sentences; a song in short lines.
@@ -207,11 +238,12 @@ class SubtitleMatcher {
       for (var j = 0; j < grams.length; j++) {
         if (i != j && _same(grams[i], grams[j])) {
           repeated++;
+          if (repeated / lines.length >= 0.2) return true;
           break;
         }
       }
     }
-    return repeated / lines.length >= 0.2;
+    return false;
   }
 
   /// Subtitles shown as lyrics: timed against this very video, so with no

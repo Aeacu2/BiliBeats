@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bilibeats/models/subtitles.dart';
 import 'package:bilibeats/models/track.dart';
 import 'package:bilibeats/services/bili_account.dart';
 import 'package:bilibeats/services/bili_favorites.dart';
@@ -315,6 +316,57 @@ void main() {
     await BiliAccountStore.logOut();
     expect(await BilibiliSdk.fetchSubtitles('BVcache', cid: 1), isNull);
   });
+
+  test('subtitle callers share a lookup only within the same login', () async {
+    final oldStarted = Completer<void>();
+    final oldReply = Completer<void>();
+    final newStarted = Completer<void>();
+    final newReply = Completer<void>();
+    final oldRevision = BiliAccountStore.revision;
+    var lists = 0;
+    var files = 0;
+    BilibiliSdk.requestWith = (url, {cookies}) async {
+      if (url.contains('/player/')) {
+        lists++;
+        final oldLogin = oldRevision == BiliAccountStore.revision;
+        final started = oldLogin ? oldStarted : newStarted;
+        if (!started.isCompleted) started.complete();
+        await (oldLogin ? oldReply : newReply).future;
+        return body({
+          'subtitle': {
+            'subtitles': [
+              {'lan': 'zh-CN', 'subtitle_url': 'https://i0.hdslb.com/subtitle'}
+            ],
+          },
+        });
+      }
+      files++;
+      return '{"body":[{"from":0,"to":2,"content":"一行歌词"}]}';
+    };
+
+    Future<Subtitles?> request() =>
+        BilibiliSdk.fetchSubtitles('BVoverlap', cid: 1);
+    final old = request();
+    final sameOld = request();
+    await oldStarted.future;
+    await BiliAccountStore.logOut();
+    await BiliAccountStore.save(a);
+    final refreshed = request();
+    await newStarted.future;
+    oldReply.complete();
+    expect(await old, isNull);
+    expect(await sameOld, isNull);
+    final joined = request();
+    newReply.complete();
+
+    final result = await refreshed;
+    expect(result?.lines.single.text, '一行歌词');
+    expect(await joined, same(result));
+    expect(await request(), same(result));
+    expect(lists, 2);
+    expect(files, 1);
+  });
+
   test('accepting an import queues only the chosen parts', () async {
     ImportDownloadQueue.resetForTest();
     await ImportDownloadQueue.cancelAll();

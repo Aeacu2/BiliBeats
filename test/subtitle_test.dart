@@ -58,6 +58,13 @@ void main() {
       expect(match.offset, closeTo(-3, 0.01));
     });
 
+    test('equally supported repeated verses keep the first lyric match', () {
+      final lyrics = [...song(daYu), ...song(daYu, start: 60)];
+      final match = SubtitleMatcher.compare(heard(daYu, start: 62), lyrics);
+      expect(match.confirms, isTrue);
+      expect(match.offset, 52);
+    });
+
     test('a live performance with drifting timing is not globally shifted', () {
       final subtitles = Subtitles(language: 'zh', ai: false, lines: [
         for (var i = 0; i < daYu.length; i++)

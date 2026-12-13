@@ -137,9 +137,8 @@ class LocalSongs {
   // Picker and open intents can both carry the same song. The second
   // adoption must check the library after the first one has finished.
   static Future<LocalImport> _adoptLocked(List<Object?> copies) async {
-    final added = <Track>[];
     final existing = <Track>[];
-    final pendingTracks = <Track>[];
+    final pendingTracks = <String, Track>{};
     var failed = 0;
     for (final raw in copies) {
       if (raw is! Map) {
@@ -172,7 +171,7 @@ class LocalSongs {
           existing.add(downloaded);
           continue;
         }
-        if (pendingTracks.any((t) => t.id == id)) {
+        if (pendingTracks.containsKey(id)) {
           if (await file.exists()) await file.delete();
           continue;
         }
@@ -191,7 +190,7 @@ class LocalSongs {
                 : known)
             : trackFrom(id, copy, coverUrl: coverUrl);
         await AudioDownloadService.adopt(track, file);
-        pendingTracks.add(track);
+        pendingTracks[id] = track;
       } catch (e) {
         debugPrint('Local import of ${copy['name']} failed: $e');
         failed++;
@@ -205,10 +204,10 @@ class LocalSongs {
         }
       }
     }
-    if (pendingTracks.isNotEmpty) {
-      final saved = await DatabaseService.saveDownloadedTracks(pendingTracks);
-      added.addAll(saved);
-    }
+    final added = pendingTracks.isEmpty
+        ? const <Track>[]
+        : await DatabaseService.saveDownloadedTracks(
+            pendingTracks.values.toList());
     return LocalImport(added: added, existing: existing, failed: failed);
   }
 
