@@ -91,7 +91,8 @@ class OnlineSearchController extends ChangeNotifier {
     notifyListeners();
     try {
       if (token != _token) return;
-      final result = await BilibiliSdk.startSearch(query);
+      final result = await BilibiliSdk.startSearch(query,
+          isCancelled: () => token != _token);
       if (token != _token) return;
       _results = [
         for (final t in result.tracks)
@@ -134,17 +135,16 @@ class OnlineSearchController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final results = await next(page);
+      final result = await next(page);
       if (token != _token) return;
       _results = [
         ..._results,
-        for (final t in results)
+        for (final t in result.tracks)
           if (_seen.add(t.id)) t,
       ];
       _page = page;
       _loadMoreFailed = false;
-      // Only an empty page proves the end; a page of duplicates does not.
-      if (results.isEmpty) _nextPage = null;
+      if (!result.hasMore) _nextPage = null;
     } catch (e) {
       debugPrint('Load more search error: $e');
       if (token != _token) return;

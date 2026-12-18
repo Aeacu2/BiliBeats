@@ -262,7 +262,7 @@ class _SettingsSheetState extends State<SettingsSheet>
                         detail: account == null
                             ? (BiliAccountStore.expired
                                 ? '登录已失效 · 重新登录'
-                                : '未登录 · 登录后可同步收藏夹')
+                                : '未登录')
                             : (account.name.isEmpty ? '已登录' : account.name),
                         onTap: () => unawaited(BiliAccountSheet.show(context)),
                       );
@@ -324,7 +324,7 @@ class _SettingsSheetState extends State<SettingsSheet>
                   ),
                   _SettingAction(
                     icon: Icons.high_quality_rounded,
-                    label: '检查更新音质',
+                    label: '音质升级',
                     onTap: () => unawaited(QualityUpgradeSheet.show(context)),
                   ),
                   if (AudioFolder.supported)
@@ -368,7 +368,7 @@ class _SettingsSheetState extends State<SettingsSheet>
                 ],
               ),
               _SettingsGroup(
-                title: '隐私与反馈',
+                title: '隐私与诊断',
                 children: [
                   _SettingAction(
                     icon: Icons.history_rounded,

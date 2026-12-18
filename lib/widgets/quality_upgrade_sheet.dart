@@ -117,7 +117,7 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
                 const SizedBox(width: 10),
                 const Expanded(
                   child: Text(
-                    '未登录 B 站账号，最高仅可获取 132k 音质。建议登录大会员以获取 Hi-Res 无损。',
+                    '未登录时最高 132 kbps',
                     style: AppTypography.caption,
                   ),
                 ),
@@ -173,7 +173,6 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const SizedBox(height: 32),
             SizedBox(
               width: 48,
               height: 48,
@@ -186,7 +185,7 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
             ),
             const SizedBox(height: 20),
             Text(
-              '正在检查音质... ($_scanned/$_total)',
+              '正在检查 · $_scanned/$_total',
               style: const TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.w600,
@@ -194,17 +193,11 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
               ),
             ),
             const SizedBox(height: 8),
-            const Text(
-              '对比本地文件与 B 站最新可用流...',
-              style: AppTypography.caption,
-            ),
-            const SizedBox(height: 24),
             TextButton(
               onPressed: _scan.stop,
               child: const Text('停止检查',
                   style: TextStyle(color: AppColors.textFaint)),
             ),
-            const SizedBox(height: 40),
           ],
         ),
       );
@@ -221,28 +214,13 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
         content = EmptyState(
           key: const ValueKey('empty'),
           icon: Icons.verified_rounded,
-          title: _total == 0 ? '暂无已下载的在线歌曲' : '当前所有歌曲已是最高音质',
+          title: _total == 0 ? '暂无已下载的在线歌曲' : '暂无可升级音质',
         );
       } else {
         final upgradingAny = _upgradingAll || _scan.upgradingIds.isNotEmpty;
         content = Column(
           key: const ValueKey('results'),
           children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-              child: Row(
-                children: [
-                  Text(
-                    '发现 ${_candidates.length} 首歌曲可提升音质',
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.accent,
-                    ),
-                  ),
-                ],
-              ),
-            ),
             Expanded(
               child: ListView.builder(
                 padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
@@ -250,10 +228,6 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
                 itemCount: _candidates.length,
                 itemBuilder: (context, index) {
                   final candidate = _candidates[index];
-                  final isHiRes = candidate.targetQuality.contains('Hi-Res') ||
-                      candidate.targetQualityId == 30251;
-                  final isDolby = candidate.targetQuality.contains('杜比') ||
-                      candidate.targetQualityId == 30250;
                   final isUpgrading =
                       _scan.upgradingIds.contains(candidate.track.id);
 
@@ -262,53 +236,19 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
                     track: candidate.track,
                     detail:
                         '${candidate.currentQuality}  ➔  ${candidate.targetQuality}',
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (isHiRes || isDolby)
-                          Container(
-                            margin: const EdgeInsets.only(right: 8),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: isHiRes
-                                  ? AppColors.hiResGold20
-                                  : AppColors.accent22,
-                              borderRadius: BorderRadius.circular(4),
-                              border: Border.all(
-                                color: isHiRes
-                                    ? AppColors.hiResGold
-                                    : AppColors.accent,
-                                width: 0.8,
-                              ),
-                            ),
-                            child: Text(
-                              isHiRes ? 'Hi-Res' : 'Dolby',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                color: isHiRes
-                                    ? AppColors.hiResGoldLight
-                                    : AppColors.accent,
-                              ),
-                            ),
-                          ),
-                        IconButton(
-                          tooltip: '立即升级',
-                          icon: isUpgrading
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child:
-                                      CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              : const Icon(Icons.arrow_upward_rounded,
-                                  color: AppColors.accent),
-                          onPressed: isUpgrading
-                              ? null
-                              : () => _upgradeCandidate(candidate),
-                        ),
-                      ],
+                    trailing: IconButton(
+                      tooltip: '升级音质',
+                      icon: isUpgrading
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.arrow_upward_rounded,
+                              color: AppColors.accent),
+                      onPressed: isUpgrading
+                          ? null
+                          : () => _upgradeCandidate(candidate),
                     ),
                   );
                 },
@@ -317,9 +257,7 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
               child: PrimaryButton(
-                label: upgradingAny
-                    ? '正在升级...'
-                    : '一键全部升级 (${_candidates.length} 首)',
+                label: upgradingAny ? '正在升级…' : '全部升级',
                 icon: Icons.upgrade_rounded,
                 onPressed: upgradingAny ? null : _upgradeAll,
               ),
@@ -349,7 +287,7 @@ class _QualityUpgradeSheetState extends State<QualityUpgradeSheet> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SheetTitle(
-          '检查更新音质',
+          '音质升级',
           detail: _state == QualityScanState.finished && _candidates.isNotEmpty
               ? '${_candidates.length} 首可升级'
               : null,

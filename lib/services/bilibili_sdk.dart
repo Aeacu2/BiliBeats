@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -20,7 +21,11 @@ class BiliApiException implements Exception {
   String toString() => 'BiliApiException: $message';
 }
 
-typedef BiliSearchContinuation = Future<List<Track>> Function(int page);
+typedef BiliSearchPage = ({List<Track> tracks, bool hasMore});
+typedef BiliSearchContinuation = Future<BiliSearchPage> Function(int page);
+typedef BiliSearchResult = ({List<Track> tracks, BiliSearchContinuation? next});
+typedef _FetchSearchPage = Future<BiliSearchPage> Function(
+    bool musicOnly, int page);
 
 class BilibiliSdk {
   static int audioQualityRank(int id) => switch (id) {
@@ -1087,30 +1092,28 @@ class BilibiliSdk {
     );
   }
 
-  // Fetch audio stream URL (prefers standard MP4/M4A container for native MediaPlayer compatibility)
-  ///
-  /// The result also carries `loudness` (integrated LUFS, as a string) when
-  /// Bilibili has measured the video — the same figure its own player uses
-  /// for 音量均衡.
+  /// The preferred audio stream and its loudness measurement, when available.
   static Future<Map<String, String>?> fetchAudioStream(
       String bvid, int cid) async {
+    await for (final source in audioStreamSources(bvid, cid)) {
+      return source;
+    }
+    return null;
+  }
+
+  /// Audio offers from Bilibili's playback endpoints. Advance to the next
+  /// offer only after the caller has exhausted the current CDN links.
+  static Stream<Map<String, String>> audioStreamSources(String bvid, int cid,
+      {bool Function()? isCancelled}) async* {
     try {
-      // A search result is the video; what downloads is its first part.
-      // When there are several, the song is that part: its name, its length.
       var part = const <String, String>{};
       if (cid == 0) {
-        final infoList = await fetchVideoInfo(bvid);
-        if (infoList.isNotEmpty) {
-          cid = infoList.first.cid;
-          if (infoList.length > 1) {
-            part = {
-              'partTitle': infoList.first.title,
-              'partDuration': '${infoList.first.duration}',
-            };
-          }
-        }
+        final first = await _resolveFirstAudioPart(bvid);
+        if (first == null) return;
+        cid = first.cid;
+        part = first.metadata;
       }
-      if (cid == 0) return null;
+      if (isCancelled?.call() ?? false) return;
 
       // Request the supported DASH feature flags, including Hi-Res audio.
       // The additional 4096 bit makes Bilibili reject the whole request
@@ -1126,11 +1129,10 @@ class BilibiliSdk {
       };
 
       var cookies = await BiliAccountStore.cookies();
-      // A rejected request need not mean the video is unavailable. Try the
-      // signed and plain APIs, then the minimal DASH flags, before retrying
-      // the whole download later. Real access refusals remain definitive.
+      var offeredAudio = false;
       for (final fnval in [4048, 16]) {
         for (final signedRequest in [true, false]) {
+          if (isCancelled?.call() ?? false) return;
           final params = {...rawParams, 'fnval': fnval};
           final query =
               signedRequest ? await WbiSigner.signParams(params) : params;
@@ -1147,16 +1149,63 @@ class BilibiliSdk {
             json = _jsonObject(await _httpGet(url));
           }
           final stream = parseAudioStream(json);
-          if (stream != null) return {...stream, ...part};
+          if (stream != null) {
+            offeredAudio = true;
+            yield {...stream, ...part};
+            continue;
+          }
           if (json?['code'] == -400) continue;
           final refusal = unavailableReason(json);
-          if (refusal != null) return {'unavailable': refusal};
+          if (refusal != null) {
+            if (!offeredAudio) yield {'unavailable': refusal};
+            return;
+          }
         }
       }
     } catch (e) {
       debugPrint('Failed to fetch audio stream: $e');
     }
+  }
 
+  static Future<({int cid, Map<String, String> metadata})?>
+      _resolveFirstAudioPart(String bvid) async {
+    try {
+      final tracks = await fetchVideoInfo(bvid);
+      if (tracks.isNotEmpty && tracks.first.cid > 0) {
+        final first = tracks.first;
+        return (
+          cid: first.cid,
+          metadata: {
+            if (tracks.length > 1) ...{
+              'partTitle': first.title,
+              'partDuration': '${first.duration}',
+            },
+          },
+        );
+      }
+    } on BiliApiException catch (e) {
+      debugPrint('Video detail failed, trying the page list: $e');
+    }
+
+    final url =
+        Uri.https('api.bilibili.com', '/x/player/pagelist', {'bvid': bvid});
+    final pages = _dataOf(await _httpGet(url.toString()));
+    if (pages is! List) return null;
+    for (final item in pages) {
+      if (item is! Map || _readInt(item['page']) != 1) continue;
+      final cid = _readInt(item['cid']);
+      if (cid == null || cid <= 0) continue;
+      final title = item['part'];
+      final duration = _readInt(item['duration']);
+      return (
+        cid: cid,
+        metadata: {
+          if (pages.length > 1 && title is String && title.trim().isNotEmpty)
+            'partName': title.trim(),
+          if (duration != null && duration > 0) 'partDuration': '$duration',
+        },
+      );
+    }
     return null;
   }
 
@@ -1172,7 +1221,16 @@ class BilibiliSdk {
 
   /// Bilibili's codes for "too many requests" and its own trouble: worth
   /// asking again in a while, unlike every other refusal.
-  static const Set<int> _transientCodes = {-352, -412, -500, -503, -509, -799};
+  static const Set<int> _transientCodes = {
+    -352,
+    -401,
+    -412,
+    412,
+    -500,
+    -503,
+    -509,
+    -799,
+  };
 
   /// Why Bilibili will not give this video's audio to anyone (deleted,
   /// hidden, members only, another region), when that is what it said;
@@ -1364,13 +1422,15 @@ class BilibiliSdk {
   }
 
   static List<String> _backupUrls(Map item, String? primary) {
-    final raw = item['backupUrl'] ?? item['backup_url'];
-    if (raw is! List) return [];
     final seen = <String>{if (primary != null) secureUrl(primary)};
     return [
-      for (final value in raw)
-        if (value is String && value.isNotEmpty && seen.add(secureUrl(value)))
-          secureUrl(value),
+      for (final raw in [item['backupUrl'], item['backup_url']])
+        if (raw is List)
+          for (final value in raw)
+            if (value is String &&
+                value.isNotEmpty &&
+                seen.add(secureUrl(value)))
+              secureUrl(value),
     ];
   }
 
@@ -1390,9 +1450,10 @@ class BilibiliSdk {
 
   /// Starts a search and keeps the selected filter with this caller's pages.
   /// A direct video already includes all of its parts in the first response.
-  static Future<({List<Track> tracks, BiliSearchContinuation? next})>
-      startSearch(String query) async {
-    if (query.trim().isEmpty) return (tracks: const <Track>[], next: null);
+  static Future<BiliSearchResult> startSearch(String query,
+      {bool Function()? isCancelled}) async {
+    query = query.trim();
+    if (query.isEmpty) return (tracks: const <Track>[], next: null);
 
     // A BV number or a link never goes through the keyword search: asking for
     // something by id means you want exactly it, whatever zone it lives in.
@@ -1418,166 +1479,252 @@ class BilibiliSdk {
       }
     }
 
-    // Music zone first. If that comes back empty — no matches there, or an API
-    // that quietly rejects the filter — fall back to an unfiltered search
-    // rather than telling the user their song does not exist. A transport
-    // failure is not an empty result: retry unfiltered once (the other
-    // endpoint may still answer), and only throw if that fails too.
-    // Later pages stay in whichever of the two the first page came from:
-    // page 3 of the music zone is not followed by page 4 of everything.
-    List<Track>? musical;
+    // Give the music search a head start. General search does not need a
+    // signature or a fingerprint, so it can answer while those are loading.
+    final tryGeneral = Completer<void>();
+    final delay = Timer(const Duration(milliseconds: 650), tryGeneral.complete);
+    var finished = false;
+    bool shouldStop() => finished || (isCancelled?.call() ?? false);
+    Future<BiliSearchPage> fetchClassified(bool musicOnly, int page) =>
+        _searchByType(
+          query,
+          musicOnly: musicOnly,
+          page: page,
+          shouldStop: () => page == 1 && shouldStop(),
+        );
+    Future<BiliSearchPage> fetchGeneral(bool musicOnly, int page) =>
+        _searchGeneral(query, musicOnly: musicOnly, page: page);
+    final classified =
+        _searchCatalog(fetchClassified, fetchGeneral, shouldStop: shouldStop)
+            .then((result) {
+      if ((result == null || result.tracks.isEmpty) &&
+          !tryGeneral.isCompleted) {
+        delay.cancel();
+        tryGeneral.complete();
+      }
+      return result;
+    });
+    final general = tryGeneral.future.then((_) =>
+        _searchCatalog(fetchGeneral, fetchClassified, shouldStop: shouldStop));
+    var confirmedEmpty = false;
     try {
-      musical = await _searchOnce(query, musicOnly: true);
-    } catch (e) {
-      debugPrint('Music-zone search failed, trying unfiltered: $e');
+      await for (final result in Stream.fromFutures([
+        classified.timeout(const Duration(seconds: 9), onTimeout: () => null),
+        general.timeout(const Duration(seconds: 9), onTimeout: () => null),
+      ])) {
+        if (result == null) continue;
+        if (result.tracks.isNotEmpty) return result;
+        confirmedEmpty = true;
+      }
+    } finally {
+      finished = true;
+      delay.cancel();
+      if (!tryGeneral.isCompleted) tryGeneral.complete();
     }
-    if (musical != null && musical.isNotEmpty) {
-      return (
-        tracks: musical,
-        next: (page) => _searchOnce(query, musicOnly: true, page: page),
-      );
-    }
-    final all = await _searchOnce(query, musicOnly: false);
-    return (
-      tracks: all,
-      next: all.isEmpty
-          ? null
-          : (page) => _searchOnce(query, musicOnly: false, page: page),
-    );
+    if (confirmedEmpty) return (tracks: const <Track>[], next: null);
+    throw const BiliApiException('search unavailable');
   }
 
-  /// A single search attempt: WBI-signed primary plus the plain fallback API.
-  /// Throws [BiliApiException] when no usable response arrived at all; a
-  /// usable response with no matches resolves to [].
-  static Future<List<Track>> _searchOnce(String query,
-      {required bool musicOnly, int page = 1}) async {
-    final String? body;
-    try {
-      // Obtain buvid3/buvid4 device fingerprint (required by B站 anti-bot)
-      final cookieStr = await FingerprintService.getCookieString();
-
-      // Get dm_img risk-control simulation parameters
-      final dmParams = FingerprintService.getDmImgParams();
-
-      final rawParams = <String, dynamic>{
-        'search_type': 'video',
-        'keyword': query.trim(),
-        'page': page,
-        'order': 'totalrank',
-        // This is a music player: a keyword search that returns lectures,
-        // gameplay and news is noise.
-        if (musicOnly) 'tids': _musicZoneId,
-        // dm_img 风控参数 — 缺少会导致 -352 / 412
-        ...dmParams,
-      };
-
-      final signed = await WbiSigner.signParams(rawParams);
-      final queryStr = signed.entries
-          .map((e) => '${e.key}=${Uri.encodeComponent(e.value.toString())}')
-          .join('&');
-      final searchUrl = '$_baseUrl/x/web-interface/wbi/search/type?$queryStr';
-
-      var primary = await _httpGet(searchUrl, cookies: cookieStr);
-      // -352 / 412 are B站 risk-control codes; check them on the decoded JSON
-      // rather than string-matching (which breaks on whitespace variations).
-      if (isRiskControlled(primary)) {
-        primary = null;
-      }
-      if (primary != null) {
-        body = primary;
-      } else {
-        // Fallback: standard web search API
-        final fallbackUrl = '$_baseUrl/x/web-interface/search/type'
-            '?search_type=video'
-            '${musicOnly ? "&tids=$_musicZoneId" : ""}'
-            '&page=$page'
-            '&keyword=${Uri.encodeComponent(query.trim())}';
-        body = await _httpGet(fallbackUrl, cookies: cookieStr);
-      }
-    } catch (e) {
-      throw BiliApiException('search request failed: $e');
-    }
-    if (body == null) {
-      throw const BiliApiException('all search attempts failed');
-    }
-    // A refusal carries no results; reading it as "nothing found" told the
-    // listener their song does not exist.
-    if (isRiskControlled(body)) {
-      throw const BiliApiException('search refused by risk control');
-    }
-
-    final dynamic json;
-    try {
-      json = jsonDecode(body);
-    } catch (e) {
-      throw BiliApiException('search parse failed: $e');
-    }
-
-    if (json is! Map) {
-      throw const BiliApiException('search answer in an unexpected shape');
-    }
-    // Any other refusal (rate limit, bad signature, server error) is a
-    // failure too, not an empty result.
-    final code = json['code'];
-    if (code is int && code != 0) {
-      throw BiliApiException('search answered code $code');
-    }
-    final data = json['data'];
-    final dynamic rawResult = data is Map ? data['result'] : null;
-    List? resultsList;
-    if (rawResult is List) {
-      resultsList = rawResult;
-    } else if (rawResult is Map && rawResult['video'] is List) {
-      resultsList = rawResult['video'] as List;
-    }
-
-    if (resultsList != null) {
-      final tracks = <Track>[];
-
-      for (final item in resultsList) {
-        if (item is! Map) continue;
-        final bvid = item['bvid'];
-        if (bvid is! String || bvid.isEmpty) continue;
-
-        final rawTitle = item['title'] as String? ?? '';
-        final cleanTitle = unescapeHtml(rawTitle.replaceAll(_htmlTagRegex, ''));
-        final author = unescapeHtml(item['author'] as String? ?? 'UP主');
-        final pic = secureUrl(item['pic'] as String? ?? '');
-
-        int durationSec = 0;
-        final durRaw = item['duration'];
-        if (durRaw is String) {
-          final parts =
-              durRaw.split(':').map((e) => int.tryParse(e) ?? 0).toList();
-          if (parts.length == 2) {
-            durationSec = parts[0] * 60 + parts[1];
-          } else if (parts.length == 3) {
-            durationSec = parts[0] * 3600 + parts[1] * 60 + parts[2];
-          }
-        } else if (durRaw is int) {
-          durationSec = durRaw;
+  /// Try the music filter before the full catalog, and keep that filter
+  /// when following pages move to another endpoint.
+  static Future<BiliSearchResult?> _searchCatalog(
+    _FetchSearchPage fetch,
+    _FetchSearchPage alternate, {
+    required bool Function() shouldStop,
+  }) async {
+    for (final musicOnly in [true, false]) {
+      if (shouldStop()) return null;
+      try {
+        final result = await fetch(musicOnly, 1);
+        if (result.tracks.isNotEmpty || !musicOnly) {
+          return (
+            tracks: result.tracks,
+            next: result.hasMore
+                ? _continueSearch(fetch, alternate, musicOnly: musicOnly)
+                : null,
+          );
         }
+      } on BiliApiException catch (e) {
+        debugPrint('Search endpoint failed: $e');
+      }
+    }
+    return null;
+  }
 
-        // Search results are always the video's first part, and the search
-        // API does not return a cid — hence the page-based id: keying on
-        // cid would have produced `bvid_0` here and `bvid_<cid>` for the
-        // same video opened by BV number, i.e. two entries for one song
-        // with separate download state.
-        tracks.add(Track(
-          id: '${bvid}_p1',
-          bvid: bvid,
-          cid: item['cid'] as int? ?? 0,
-          title: cleanTitle,
-          rawTitle: cleanTitle,
-          uploader: author,
-          coverUrl: pic,
-          duration: durationSec,
-        ));
+  static BiliSearchContinuation _continueSearch(
+      _FetchSearchPage primary, _FetchSearchPage fallback,
+      {required bool musicOnly}) {
+    return (page) async {
+      const timeout = Duration(seconds: 5);
+      try {
+        return await primary(musicOnly, page).timeout(timeout);
+      } catch (e) {
+        if (e is! BiliApiException && e is! TimeoutException) rethrow;
+      }
+      final result = await fallback(musicOnly, page).timeout(timeout);
+      (primary, fallback) = (fallback, primary);
+      return result;
+    };
+  }
+
+  static Future<BiliSearchPage> _searchGeneral(String query,
+      {required bool musicOnly, required int page}) async {
+    final url =
+        Uri.https('api.bilibili.com', '/x/web-interface/search/all/v2', {
+      'keyword': query,
+      'page': page.toString(),
+      if (musicOnly) 'tids': _musicZoneId.toString(),
+    });
+    final data = _searchData(await _httpGet(url.toString()));
+    if (data == null) {
+      throw const BiliApiException('general search unavailable');
+    }
+    if (data['result'] case final List groups) {
+      final responsePage = _readInt(data['page']);
+      // Some deployments answer page 1 regardless of the requested page.
+      // Repeatedly handing them the same request would keep pagination open.
+      if (page > 1 && responsePage != page) {
+        return (tracks: const <Track>[], hasMore: false);
+      }
+      final videos = [
+        for (final group in groups)
+          if (group is Map &&
+              group['result_type'] == 'video' &&
+              group['data'] is List)
+            ...group['data'] as List,
+      ];
+      final tracks = _searchTracks(videos);
+      final pageInfo = data['pageinfo'];
+      final videoInfo = pageInfo is Map ? pageInfo['video'] : null;
+      final pageCount =
+          _readInt(videoInfo is Map ? videoInfo['pages'] : null) ??
+              _readInt(data['numPages']);
+      return (
+        tracks: tracks,
+        hasMore: tracks.isNotEmpty &&
+            responsePage == page &&
+            (pageCount ?? 0) > page,
+      );
+    }
+    if (_readInt(data['numResults']) == 0) {
+      return (tracks: const <Track>[], hasMore: false);
+    }
+    throw const BiliApiException('general search response was incomplete');
+  }
+
+  static Future<BiliSearchPage> _searchByType(String query,
+      {required bool musicOnly,
+      required int page,
+      required bool Function() shouldStop}) async {
+    if (shouldStop()) return (tracks: const <Track>[], hasMore: false);
+    final params = <String, String>{
+      'search_type': 'video',
+      'keyword': query,
+      'page': page.toString(),
+      'order': 'totalrank',
+      if (musicOnly) 'tids': _musicZoneId.toString(),
+    };
+    final (cookies, signed) = await (
+      FingerprintService.getCookieString(),
+      WbiSigner.signParams({...params, ...FingerprintService.getDmImgParams()}),
+    ).wait;
+    final signedQuery = signed.entries
+        .map((e) => '${e.key}=${Uri.encodeComponent(e.value.toString())}')
+        .join('&');
+    final primary =
+        Uri.parse('$_baseUrl/x/web-interface/wbi/search/type?$signedQuery');
+    final fallback =
+        Uri.https('api.bilibili.com', '/x/web-interface/search/type', params);
+    for (final url in [primary, fallback]) {
+      if (shouldStop()) return (tracks: const <Track>[], hasMore: false);
+      final data =
+          _searchData(await _httpGet(url.toString(), cookies: cookies));
+      final raw = data?['result'];
+      final videos = raw is Map ? raw['video'] : raw;
+      if (videos is List) {
+        final responsePage = _readInt(data?['page']);
+        if (responsePage != null && responsePage != page) continue;
+        final tracks = _searchTracks(videos);
+        final pages = _readInt(data?['numPages']);
+        return (
+          tracks: tracks,
+          hasMore: tracks.isNotEmpty && (pages == null || page < pages),
+        );
+      }
+      if (_readInt(data?['numResults']) == 0) {
+        return (tracks: const <Track>[], hasMore: false);
+      }
+    }
+    throw const BiliApiException('video search unavailable');
+  }
+
+  static int? _readInt(Object? value) => value is int
+      ? value
+      : value is String
+          ? int.tryParse(value)
+          : null;
+
+  /// A refusal, challenge page or incomplete response cannot prove there
+  /// were no matches.
+  static Map? _searchData(String? body) {
+    if (body == null) return null;
+    try {
+      final json = jsonDecode(body);
+      if (json is Map && json['code'] == 0 && json['data'] is Map) {
+        final data = json['data'] as Map;
+        if (data['v_voucher'] == null) return data;
+      }
+    } on FormatException {
+      // Some upstream failures return HTML.
+    }
+    return null;
+  }
+
+  static List<Track> _searchTracks(List videos) {
+    final tracks = <Track>[];
+    for (final item in videos) {
+      if (item is! Map) continue;
+      final bvid = item['bvid'];
+      if (bvid is! String || bvid.isEmpty) continue;
+
+      final rawTitle = item['title'];
+      final cleanTitle = rawTitle is String
+          ? unescapeHtml(rawTitle.replaceAll(_htmlTagRegex, ''))
+          : '';
+      final author = item['author'];
+      final pic = item['pic'];
+
+      int durationSec = 0;
+      final durRaw = item['duration'];
+      if (durRaw is String) {
+        final parts =
+            durRaw.split(':').map((e) => int.tryParse(e) ?? 0).toList();
+        if (parts.length == 2) {
+          durationSec = parts[0] * 60 + parts[1];
+        } else if (parts.length == 3) {
+          durationSec = parts[0] * 3600 + parts[1] * 60 + parts[2];
+        }
+      } else if (durRaw is int) {
+        durationSec = durRaw;
       }
 
-      return tracks;
+      // Search results are always the video's first part, and the search
+      // API does not return a cid — hence the page-based id: keying on
+      // cid would have produced `bvid_0` here and `bvid_<cid>` for the
+      // same video opened by BV number, i.e. two entries for one song
+      // with separate download state.
+      tracks.add(Track(
+        id: '${bvid}_p1',
+        bvid: bvid,
+        cid: item['cid'] is int ? item['cid'] as int : 0,
+        title: cleanTitle,
+        rawTitle: cleanTitle,
+        uploader: author is String ? unescapeHtml(author) : 'UP主',
+        coverUrl: pic is String ? secureUrl(pic) : '',
+        duration: durationSec,
+      ));
     }
-    return [];
+    return tracks;
   }
 
   /// Music sub-zones whose videos are songs: original, cover, VOCALOID,

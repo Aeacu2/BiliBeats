@@ -12,6 +12,7 @@ import '../services/bilibili_sdk.dart';
 import '../services/track_naming.dart';
 import '../theme/app_theme.dart';
 import '../utils/snack.dart';
+import '../widgets/empty_state.dart';
 import '../widgets/sheet.dart';
 
 /// Logging in to Bilibili: on this phone, by confirming in the Bilibili app
@@ -319,60 +320,72 @@ class _QrLoginState extends State<_QrLogin> {
   Widget build(BuildContext context) {
     final url = _url;
     final expired = _state == QrLoginState.expired;
-    final String hint;
-    if (_failed) {
-      hint = '无法连接哔哩哔哩';
-    } else if (expired) {
-      hint = '二维码已过期';
-    } else if (_state == QrLoginState.scanned) {
-      hint = '已扫码，请在手机上确认';
-    } else if (widget.here) {
-      hint = '请在哔哩哔哩 App 中确认登录';
-    } else {
-      hint = '用另一台设备上的哔哩哔哩 App 扫码';
-    }
+    final String hint = _state == QrLoginState.scanned || widget.here
+        ? '请在哔哩哔哩 App 内确认'
+        : '用哔哩哔哩 App 扫码';
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SheetTitle(widget.here ? '在本机登录' : '扫码登录'),
-        if (!widget.here)
-          Center(
-            child: Container(
-              width: 220,
-              height: 220,
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                // A code is read dark on light, whatever the theme.
-                color: AppColors.textPrimary,
-                borderRadius: BorderRadius.circular(AppRadius.md),
+        if (_failed || expired)
+          EmptyState(
+            icon: Icons.qr_code_2_rounded,
+            title: expired ? '二维码已过期' : '登录暂时不可用',
+            action: TextButton(
+              onPressed: _renew,
+              child: Text(expired ? '刷新二维码' : '重试'),
+            ),
+          )
+        else if (url == null)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 36),
+            child: Center(
+              child: CircularProgressIndicator(semanticsLabel: '正在连接哔哩哔哩'),
+            ),
+          )
+        else ...[
+          if (!widget.here)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 220),
+                  child: AspectRatio(
+                    aspectRatio: 1,
+                    child: Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: AppColors.textPrimary,
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                      ),
+                      child: CustomPaint(painter: _QrPainter(url)),
+                    ),
+                  ),
+                ),
               ),
-              child: url == null || expired || _failed
-                  ? const SizedBox.shrink()
-                  : CustomPaint(painter: _QrPainter(url)),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                hint,
+                textAlign: TextAlign.center,
+                style: AppTypography.bodyMedium,
+              ),
             ),
           ),
-        const SizedBox(height: 14),
-        Text(hint,
-            textAlign: TextAlign.center, style: AppTypography.bodyMedium),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-          child: widget.here
-              ? PrimaryButton(
-                  label: expired || _failed ? '重试' : '打开哔哩哔哩',
-                  secondary: true,
-                  onPressed: expired || _failed
-                      ? _renew
-                      : url == null
-                          ? null
-                          : () => unawaited(BiliLogin._openInBilibili(url)),
-                )
-              : PrimaryButton(
-                  label: '刷新二维码',
-                  secondary: true,
-                  onPressed: expired || _failed ? _renew : null,
-                ),
-        ),
+          if (widget.here)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+              child: PrimaryButton(
+                label: '打开哔哩哔哩',
+                secondary: true,
+                onPressed: () => unawaited(BiliLogin._openInBilibili(url)),
+              ),
+            ),
+        ],
       ],
     );
   }

@@ -18,6 +18,7 @@ class _RangeServer {
   String? etag;
   String? overrideContentRange;
   bool ignoreIfRange = false;
+  bool requireBoundedRanges = false;
 
   /// Send a 206 Partial Content lacking both ETag and total length (`*`).
   bool omit206ValidatorsAndTotal = false;
@@ -28,6 +29,7 @@ class _RangeServer {
 
   /// Every request's `Range` header (null when it had none).
   final List<String?> ranges = [];
+  final List<String?> ifRanges = [];
 
   static Future<_RangeServer> start() async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -44,8 +46,16 @@ class _RangeServer {
     final range = request.headers.value(HttpHeaders.rangeHeader);
     final ifRange = request.headers.value(HttpHeaders.ifRangeHeader);
     ranges.add(range);
+    ifRanges.add(ifRange);
     final response = request.response;
 
+    final requested = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(range ?? '');
+    final requestedEnd = int.tryParse(requested?.group(2) ?? '');
+    if (requireBoundedRanges && requestedEnd == null) {
+      response.statusCode = HttpStatus.forbidden;
+      await response.close();
+      return;
+    }
     final cut = cutAfter;
     if (cut != null) {
       cutAfter = null;
@@ -70,8 +80,7 @@ class _RangeServer {
       response.headers.set(HttpHeaders.etagHeader, etag!);
     }
     if (ranged) {
-      final start =
-          int.parse(RegExp(r'bytes=(\d+)-').firstMatch(range)!.group(1)!);
+      final start = int.parse(requested!.group(1)!);
       if (start >= body.length) {
         response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
         response.headers.set(HttpHeaders.contentRangeHeader,
@@ -81,10 +90,13 @@ class _RangeServer {
       }
       response.statusCode = HttpStatus.partialContent;
       final totalPart = omit206ValidatorsAndTotal ? '*' : '${body.length}';
+      final end = requestedEnd == null || requestedEnd >= body.length
+          ? body.length - 1
+          : requestedEnd;
       response.headers.set(HttpHeaders.contentRangeHeader,
-          overrideContentRange ?? 'bytes $start-${body.length - 1}/$totalPart');
-      response.headers.contentLength = body.length - start;
-      response.add(body.sublist(start));
+          overrideContentRange ?? 'bytes $start-$end/$totalPart');
+      response.headers.contentLength = end - start + 1;
+      response.add(body.sublist(start, end + 1));
     } else {
       response.headers.contentLength = body.length;
       response.add(body);
@@ -118,9 +130,11 @@ void main() {
       ..etag = '"v1"'
       ..overrideContentRange = null
       ..ignoreIfRange = false
+      ..requireBoundedRanges = false
       ..omit206ValidatorsAndTotal = false
       ..cutAfter = null
-      ..ranges.clear();
+      ..ranges.clear()
+      ..ifRanges.clear();
   });
 
   // Unique per test: download state is memoised per id for the process.
@@ -171,6 +185,27 @@ void main() {
     expect(server.ranges, [null, 'bytes=3000-']);
     expect(await downloaded(t), first);
     expect(await part(t).exists(), isFalse);
+    expect(await note(t).exists(), isFalse);
+  });
+
+  test('a CDN that requires explicit ranges can serve a full download',
+      () async {
+    final t = track('bounded');
+    const bytes = 1024 * 1024;
+    server
+      ..requireBoundedRanges = true
+      ..body = List<int>.generate(2 * bytes + 500, (i) => i % 251);
+
+    await AudioDownloadService.ensureDownloaded(t);
+
+    expect(server.ranges, [
+      null,
+      'bytes=0-${bytes - 1}',
+      'bytes=$bytes-${2 * bytes - 1}',
+      'bytes=${2 * bytes}-${3 * bytes - 1}',
+    ]);
+    expect(server.ifRanges, [null, null, '"v1"', '"v1"']);
+    expect(await downloaded(t), server.body);
     expect(await note(t).exists(), isFalse);
   });
 

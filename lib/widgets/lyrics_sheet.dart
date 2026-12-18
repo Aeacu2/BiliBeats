@@ -11,6 +11,7 @@ import '../state/lyrics_controller.dart';
 import '../theme/app_theme.dart';
 import '../theme/haptics.dart';
 import '../utils/snack.dart';
+import 'empty_state.dart';
 import 'sheet.dart';
 import 'shimmer.dart';
 
@@ -232,8 +233,9 @@ class _LyricsSheetState extends State<LyricsSheet> {
       );
     }
     if (_results.isEmpty) {
-      return const Center(
-        child: Text('没有找到歌词', style: AppTypography.bodyMedium),
+      return const EmptyState(
+        icon: Icons.lyrics_outlined,
+        title: '没有找到歌词',
       );
     }
     final currentPrint = current?.fingerprint;
@@ -436,6 +438,7 @@ class _LrcEditorPageState extends State<LrcEditorPage> {
         backgroundColor: AppColors.background,
         appBar: AppBar(
           backgroundColor: AppColors.background,
+          title: const Text('编辑歌词'),
           leading: IconButton(
             tooltip: '取消',
             onPressed: _cancel,
@@ -476,7 +479,7 @@ class _LrcEditorPageState extends State<LrcEditorPage> {
             decoration: const InputDecoration(
               border: InputBorder.none,
               contentPadding: EdgeInsets.fromLTRB(20, 8, 20, 24),
-              hintText: '粘贴歌词\n\n[00:12.34] 带时间轴的 LRC 会跟随歌曲滚动',
+              hintText: '粘贴歌词或 LRC',
               hintStyle: TextStyle(
                 color: AppColors.textFaint,
                 fontSize: 15,

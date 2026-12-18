@@ -191,6 +191,8 @@ void main() {
     // Too many requests, or no answer at all: worth asking again.
     for (final answer in [
       {'code': -412, 'message': '请求被拦截'},
+      {'code': 412},
+      {'code': -401},
       {'code': -352},
       {'code': -799},
       {'code': 0},

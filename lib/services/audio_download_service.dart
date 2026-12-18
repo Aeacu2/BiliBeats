@@ -66,6 +66,17 @@ class VideoUnavailable implements Exception {
   String toString() => '无法下载：$reason';
 }
 
+/// A temporary CDN URL was rejected before transfer could start.
+class _MediaLinkRejected implements Exception {
+  final String message;
+  final int? statusCode;
+
+  const _MediaLinkRejected(this.message, {this.statusCode});
+
+  @override
+  String toString() => message;
+}
+
 class AudioDownloadService {
   AudioDownloadService._();
 
@@ -718,103 +729,35 @@ class AudioDownloadService {
       _emit(DownloadProgress(id, 0, null, false, reason));
       throw const VideoUnavailable(reason);
     }
-    var url = track.audioUrl;
-    var isPart = false;
-    Map<String, String>? streamInfo;
-    if (url == null || url.isEmpty || force || minimumQualityRank != null) {
-      final info = await BilibiliSdk.fetchAudioStream(track.bvid, track.cid);
-      final refusal = info?['unavailable'];
-      if (refusal != null) {
-        _emit(DownloadProgress(id, 0, null, false, refusal));
-        throw VideoUnavailable(refusal);
-      }
-      url = info?['url'];
-      streamInfo = info;
-      if (info != null &&
-          minimumQualityRank != null &&
-          BilibiliSdk.audioQualityRank(
-                  int.tryParse(info['qualityId'] ?? '') ?? 0) <
-              minimumQualityRank) {
-        throw const VideoUnavailable('所选音质目前不可用，已保留原下载');
-      }
-      final loudness = double.tryParse(info?['loudness'] ?? '');
-      if (loudness != null) track = track.copyWith(loudness: loudness);
-      // The first part of a multi-part video found by search: stored as
-      // that part, not under the whole video's name and length.
-      final partTitle = info?['partTitle'];
-      if (partTitle != null &&
-          !track.isNamed &&
-          track.title == track.rawTitle) {
-        track = track.copyWith(
-          title: partTitle,
-          duration: int.tryParse(info?['partDuration'] ?? ''),
-        );
-        isPart = true;
-      }
-    }
-    if (url == null || url.isEmpty) {
-      _emit(DownloadProgress(id, 0, null, false, '无法获取音源下载链接'));
-      throw Exception('无法获取音源下载链接');
-    }
-
     final part = File('$path.part');
     final note = File(_partNotePath(path));
     try {
+      final (done, streamInfo) = await _transferFromSources(
+        track,
+        id,
+        part,
+        note,
+        useSuppliedUrl: !force && minimumQualityRank == null,
+        minimumQualityRank: minimumQualityRank,
+      );
       if (_cancelled.contains(id)) throw const DownloadCancelled();
-      // A partial file that turns out not to be the start of what the
-      // server has now is thrown away, and the transfer made once more
-      // from the first byte.
-      final candidates = <Map<String, String>>[
-        streamInfo ?? {'url': url},
-      ];
-      final alternatives = streamInfo?['alternateStreams'];
-      if (alternatives != null) {
-        final decoded = jsonDecode(alternatives);
-        if (decoded is List) {
-          candidates.addAll(decoded.whereType<Map>().map(
-              (item) => item.map((key, value) => MapEntry('$key', '$value'))));
-        }
+      final loudness = double.tryParse(streamInfo?['loudness'] ?? '');
+      if (loudness != null) track = track.copyWith(loudness: loudness);
+
+      // A search result may describe the full video. Save the title and
+      // duration of the first part when that is the file we fetched.
+      final partName = streamInfo?['partName'];
+      final partTitle = streamInfo?['partTitle'] ??
+          (partName == null ? null : '${track.rawTitle} - P1: $partName');
+      final isPart =
+          partTitle != null && !track.isNamed && track.title == track.rawTitle;
+      final duration = int.tryParse(streamInfo?['partDuration'] ?? '');
+      if (isPart || duration != null) {
+        track = track.copyWith(
+          title: isPart ? partTitle : null,
+          duration: duration,
+        );
       }
-      if (minimumQualityRank != null) {
-        candidates.removeWhere((candidate) =>
-            BilibiliSdk.audioQualityRank(
-                int.tryParse(candidate['qualityId'] ?? '') ?? 0) <
-            minimumQualityRank);
-      }
-      ({int received, int? total})? done;
-      for (var candidateIndex = 0;
-          candidateIndex < candidates.length;
-          candidateIndex++) {
-        final candidate = candidates[candidateIndex];
-        // Different encodes must never share a partial file, even when their
-        // length happens to match. Backups within one candidate are mirrors.
-        if (candidateIndex > 0) await _discardPart(part, note);
-        final urls = <String>[candidate['url']!];
-        final backups = candidate['backupUrls'];
-        if (backups != null) {
-          final decoded = jsonDecode(backups);
-          if (decoded is List) urls.addAll(decoded.whereType<String>());
-        }
-        for (var i = 0; i < urls.length; i++) {
-          try {
-            done = await _transfer(urls[i], part, note, id);
-            done ??= await _transfer(urls[i], part, note, id);
-            if (done == null) throw Exception('下载无法续传');
-            streamInfo = streamInfo == null ? null : candidate;
-            break;
-          } catch (e) {
-            if (!_worthRetrying(e) ||
-                (i == urls.length - 1 &&
-                    candidateIndex == candidates.length - 1)) {
-              rethrow;
-            }
-            if (_cancelled.contains(id)) throw const DownloadCancelled();
-          }
-        }
-        if (done != null) break;
-      }
-      if (done == null) throw Exception('下载无法续传');
-      if (_cancelled.contains(id)) throw const DownloadCancelled();
 
       // Stage metadata before replacing any playable audio. A full disk here
       // must leave the existing download intact.
@@ -865,7 +808,8 @@ class AudioDownloadService {
       if (!await readyFile.exists()) {
         await readyFile.create(recursive: true);
       }
-      await saveTrackMetadata(track, force: isPart || track.loudness != null);
+      await saveTrackMetadata(track,
+          force: isPart || duration != null || track.loudness != null);
       try {
         await _settleQuality(dir, id);
       } catch (e) {
@@ -901,6 +845,119 @@ class AudioDownloadService {
       }
       _emit(DownloadProgress(id, 0, null, false, '$e'));
       rethrow;
+    }
+  }
+
+  static Future<(({int received, int? total}), Map<String, String>?)>
+      _transferFromSources(
+    Track track,
+    String id,
+    File part,
+    File note, {
+    required bool useSuppliedUrl,
+    required int? minimumQualityRank,
+  }) async {
+    final attempted = <String>{};
+    ({Object error, StackTrace stack})? failure;
+    String? representation;
+    final suppliedUrl = track.audioUrl;
+    if (useSuppliedUrl && suppliedUrl != null && suppliedUrl.isNotEmpty) {
+      try {
+        return (await _transferWithResume(suppliedUrl, part, note, id), null);
+      } on _MediaLinkRejected catch (error, stack) {
+        attempted.add(suppliedUrl);
+        representation = suppliedUrl;
+        failure = (error: error, stack: stack);
+      }
+    }
+
+    var sawOffer = false;
+    var metQuality = false;
+    await for (final offer in BilibiliSdk.audioStreamSources(
+      track.bvid,
+      track.cid,
+      isCancelled: () => _cancelled.contains(id),
+    )) {
+      if (_cancelled.contains(id)) throw const DownloadCancelled();
+      final refusal = offer['unavailable'];
+      if (refusal != null) throw VideoUnavailable(refusal);
+      sawOffer = true;
+
+      final candidates = <Map<String, String>>[offer];
+      final alternatives = offer['alternateStreams'];
+      if (alternatives != null) {
+        final decoded = jsonDecode(alternatives);
+        if (decoded is List) {
+          candidates.addAll(decoded.whereType<Map>().map(
+              (item) => item.map((key, value) => MapEntry('$key', '$value'))));
+        }
+      }
+      for (final candidate in candidates) {
+        final quality = int.tryParse(candidate['qualityId'] ?? '') ?? 0;
+        if (minimumQualityRank != null &&
+            BilibiliSdk.audioQualityRank(quality) < minimumQualityRank) {
+          continue;
+        }
+        metQuality = true;
+        final primary = candidate['url']!;
+        final backups = candidate['backupUrls'];
+        final urls = <String>[primary];
+        if (backups != null) {
+          final decoded = jsonDecode(backups);
+          if (decoded is List) urls.addAll(decoded.whereType<String>());
+        }
+
+        for (final url in urls) {
+          if (!attempted.add(url)) continue;
+          // Mirrors within an offer may share a partial file. A different
+          // encode starts from zero, even when the lengths happen to match.
+          if (representation != null && representation != primary) {
+            await _discardPart(part, note);
+          }
+          representation = primary;
+          try {
+            final done = await _transferWithResume(url, part, note, id);
+            return (done, {...offer, ...candidate});
+          } catch (error, stack) {
+            if (!_worthRetrying(error)) rethrow;
+            if (_cancelled.contains(id)) throw const DownloadCancelled();
+            failure = (error: error, stack: stack);
+          }
+        }
+      }
+    }
+    if (_cancelled.contains(id)) throw const DownloadCancelled();
+    if (sawOffer && !metQuality) {
+      throw const VideoUnavailable('所选音质目前不可用，已保留原下载');
+    }
+    if (failure != null) {
+      Error.throwWithStackTrace(failure.error, failure.stack);
+    }
+    throw Exception('无法获取音源下载链接');
+  }
+
+  static Future<({int received, int? total})> _transferWithResume(
+      String url, File part, File note, String id) async {
+    Future<({int received, int? total})> request({bool bounded = false}) async {
+      final done =
+          await _transfer(url, part, note, id, boundedRange: bounded) ??
+              await _transfer(url, part, note, id, boundedRange: bounded);
+      if (done == null) throw Exception('下载无法续传');
+      return done;
+    }
+
+    try {
+      return await request();
+    } on _MediaLinkRejected catch (e) {
+      // Some audio CDNs only answer requests with an explicit range end.
+      if (e.statusCode != HttpStatus.forbidden) rethrow;
+    }
+    var previous = 0;
+    while (true) {
+      final done = await request(bounded: true);
+      if (done.total == null || done.received == done.total) return done;
+      if (done.received <= previous) throw Exception('分段下载未能继续');
+      previous = done.received;
     }
   }
 
@@ -951,7 +1008,7 @@ class AudioDownloadService {
     }
   }
 
-  /// Brings [part] up to the whole of [url], resuming what is already there.
+  /// Transfers [url] or one explicitly bounded range into [part].
   ///
   /// Every attempt asks Bilibili for a fresh link, which may be a different
   /// file — another bitrate, another encode. Bytes appended to the start of
@@ -961,14 +1018,15 @@ class AudioDownloadService {
   /// server on the validator (sent as `If-Range`, so a changed file comes
   /// back whole) and on the total length.
   ///
-  /// Returns the byte counts once [part] is complete, or null when the
-  /// partial file had to be thrown away — call again to start from zero.
+  /// Returns the byte counts after this response, or null when the partial
+  /// file had to be thrown away.
   static Future<({int received, int? total})?> _transfer(
     String url,
     File part,
     File note,
-    String trackId,
-  ) async {
+    String trackId, {
+    bool boundedRange = false,
+  }) async {
     if (_cancelled.contains(trackId)) throw const DownloadCancelled();
     var existing = await part.exists() ? await part.length() : 0;
     final known = existing > 0 ? await _readPartNote(note) : null;
@@ -990,10 +1048,11 @@ class AudioDownloadService {
     req.headers.set('User-Agent', kBiliUserAgent);
     req.headers.set('Accept', '*/*');
     req.headers.set('Accept-Encoding', 'identity');
-    if (known != null) {
-      req.headers.set('Range', 'bytes=$existing-');
-      req.headers.set('If-Range', known.validator);
+    final rangeEnd = boundedRange ? existing + _rangeBytes - 1 : null;
+    if (rangeEnd != null || known != null) {
+      req.headers.set('Range', 'bytes=$existing-${rangeEnd ?? ''}');
     }
+    if (known != null) req.headers.set('If-Range', known.validator);
 
     final res = await closeHttpRequest(req, requestTimeout);
 
@@ -1017,7 +1076,14 @@ class AudioDownloadService {
     if (res.statusCode != HttpStatus.ok &&
         res.statusCode != HttpStatus.partialContent) {
       await discardHttpBody(res);
-      throw Exception('CDN HTTP ${res.statusCode}');
+      final message = 'CDN HTTP ${res.statusCode}';
+      if (res.statusCode == HttpStatus.unauthorized ||
+          res.statusCode == HttpStatus.forbidden ||
+          res.statusCode == HttpStatus.notFound ||
+          res.statusCode == HttpStatus.gone) {
+        throw _MediaLinkRejected(message, statusCode: res.statusCode);
+      }
+      throw Exception(message);
     }
     // A signed CDN link that has expired answers 200 with an HTML/JSON error
     // body; writing that to disk would leave a permanently "downloaded"
@@ -1025,16 +1091,18 @@ class AudioDownloadService {
     final contentType = res.headers.contentType?.mimeType ?? '';
     if (contentType.startsWith('text/') || contentType.contains('json')) {
       await discardHttpBody(res);
-      throw Exception('CDN 返回了非音频内容 ($contentType)');
+      throw _MediaLinkRejected('CDN 返回了非音频内容 ($contentType)');
     }
 
     final int? total;
+    final int? expectedReceived;
     var received = 0;
     final FileMode mode;
-    if (res.statusCode == HttpStatus.partialContent && known != null) {
-      // 206: the rest of a file — the same one only if it starts where the
-      // partial file ends, is as long as recorded, and carries the same
-      // validator.
+    if (res.statusCode == HttpStatus.partialContent) {
+      if (known == null && !boundedRange) {
+        await discardHttpBody(res);
+        throw Exception('CDN 返回了未请求的分段内容');
+      }
       final range = _contentRange
           .firstMatch(res.headers.value(HttpHeaders.contentRangeHeader) ?? '');
       final start = int.tryParse(range?.group(1) ?? '');
@@ -1043,39 +1111,34 @@ class AudioDownloadService {
       final validator = _validatorOf(res);
       final same = start == existing &&
           full != null &&
-          full > existing &&
-          end == full - 1 &&
-          (known.total == null || full == known.total) &&
-          (res.contentLength < 0 || res.contentLength == full - existing) &&
-          validator == known.validator;
+          end != null &&
+          end >= existing &&
+          end < full &&
+          (rangeEnd == null ? end == full - 1 : end <= rangeEnd) &&
+          (known?.total == null || full == known?.total) &&
+          (known == null || validator == known.validator) &&
+          (res.contentLength < 0 || res.contentLength == end - existing + 1);
       if (!same) {
-        // Not read: the body is the tail of some other file.
         await discardHttpBody(res);
         await _discardPart(part, note);
         return null;
       }
+      if (end < full - 1 && validator == null) {
+        await discardHttpBody(res);
+        throw Exception('CDN 缺少校验信息，无法继续分段下载');
+      }
       received = existing;
       total = full;
-      mode = FileMode.append;
-    } else if (res.statusCode == HttpStatus.partialContent) {
-      // A range nobody asked for.
-      await discardHttpBody(res);
-      throw Exception('CDN 返回了未请求的分段内容');
+      expectedReceived = end + 1;
+      mode = existing == 0 ? FileMode.write : FileMode.append;
+      if (known == null) await _writePartNote(note, total, validator);
     } else {
-      // 200: the whole file, from the first byte — a fresh download, or a
-      // server saying (through If-Range) that the file has changed, or one
-      // that ignores Range. Whatever the .part holds is replaced.
+      // A full response starts at byte zero, including when a server
+      // ignores Range or cannot satisfy If-Range for the previous file.
       total = res.contentLength > 0 ? res.contentLength : null;
+      expectedReceived = total;
       await _discardPart(part, note);
-      try {
-        await note.writeAsString(
-          jsonEncode({'total': total, 'validator': _validatorOf(res)}),
-          flush: true,
-        );
-      } catch (e) {
-        // Without the note this download simply cannot be resumed.
-        debugPrint('part note write failed: $e');
-      }
+      await _writePartNote(note, total, _validatorOf(res));
       mode = FileMode.write;
     }
 
@@ -1128,11 +1191,11 @@ class AudioDownloadService {
 
     // Truncated transfer (dropped connection mid-stream): fail loudly rather
     // than marking a half file as ready.
-    if (total != null && received != total) {
-      if (received > total) await _discardPart(part, note);
-      throw Exception('下载长度异常 ($received/$total 字节)');
+    if (expectedReceived != null && received != expectedReceived) {
+      if (received > expectedReceived) await _discardPart(part, note);
+      throw Exception('下载长度异常 ($received/$expectedReceived 字节)');
     }
-    if (received < _minAudioBytes) {
+    if ((total == null || received == total) && received < _minAudioBytes) {
       // Not the start of anything worth resuming.
       await _discardPart(part, note);
       throw Exception('音频文件异常 ($received 字节)');
@@ -1140,6 +1203,20 @@ class AudioDownloadService {
     return (received: received, total: total);
   }
 
+  static Future<void> _writePartNote(
+      File note, int? total, String? validator) async {
+    try {
+      await note.writeAsString(
+        jsonEncode({'total': total, 'validator': validator}),
+        flush: true,
+      );
+    } catch (e) {
+      // Without the note a later request will start from byte zero.
+      debugPrint('part note write failed: $e');
+    }
+  }
+
+  static const int _rangeBytes = 1024 * 1024;
   static const int _writeBatchBytes = 256 * 1024;
 
   static void _emit(DownloadProgress p) {

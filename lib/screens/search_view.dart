@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app/app_services.dart';
 import '../app/playback_actions.dart';
@@ -12,6 +13,7 @@ import '../state/online_search_controller.dart';
 import '../state/recommendations_controller.dart';
 import '../theme/app_theme.dart';
 import '../utils/snack.dart';
+import '../widgets/empty_state.dart';
 import '../widgets/sheet.dart';
 import '../widgets/shimmer.dart';
 import '../widgets/song_tile.dart';
@@ -130,6 +132,22 @@ class _SearchViewState extends State<SearchView> {
     if (!mounted || !confirmed) return;
     setState(() => _historyExpanded = false);
     await _online.clearHistory();
+  }
+
+  Future<void> _openBilibiliSearch() async {
+    final url = Uri.https(
+      'search.bilibili.com',
+      '/all',
+      {'keyword': _online.query},
+    );
+    try {
+      if (await launchUrl(url, mode: LaunchMode.externalApplication)) return;
+    } on PlatformException catch (e) {
+      debugPrint('Could not open Bilibili search: $e');
+    } on MissingPluginException catch (e) {
+      debugPrint('Could not open Bilibili search: $e');
+    }
+    if (mounted) showAppToast(context, message: '无法打开 B 站网页');
   }
 
   bool _onScroll(ScrollNotification notification) {
@@ -323,43 +341,58 @@ class _SearchViewState extends State<SearchView> {
           ),
         ),
       if (submitted) ...[
-        SliverToBoxAdapter(
-          child: _SectionHeader(
-            title: '哔哩哔哩',
-            subtitle: _online.results.isEmpty
-                ? null
-                : '已找到 ${_online.results.length} 个结果',
-            announce: true,
+        if (matches.isNotEmpty || _online.results.isNotEmpty)
+          SliverToBoxAdapter(
+            child: _SectionHeader(
+              title: '哔哩哔哩',
+              subtitle: _online.results.isEmpty
+                  ? null
+                  : '${_online.results.length} 个结果',
+              announce: true,
+            ),
           ),
-        ),
-        ..._onlineResults(),
+        ..._onlineResults(hasLocalMatches: matches.isNotEmpty),
       ],
     ];
   }
 
-  List<Widget> _onlineResults() {
+  List<Widget> _onlineResults({required bool hasLocalMatches}) {
     if (_online.loading) return const [_LoadingResults('正在搜索哔哩哔哩…')];
-    if (_online.failed) {
-      return [
-        _inset(
-          _SearchStatus(
-            title: '无法连接哔哩哔哩',
-            detail: '请检查网络连接后重试。',
-            action: _retry(_online.retry),
-          ),
-          top: 0,
-        ),
-      ];
-    }
     if (_online.results.isEmpty) {
       return [
         _inset(
-          _SearchStatus(
-            title: '没有找到匹配结果',
-            detail: '试试更短的关键词，或直接粘贴视频链接或 BV 号。',
-            action: _PasteButton(onPressed: _pasteAndSearch),
+          EmptyState(
+            icon: _online.failed
+                ? Icons.cloud_off_outlined
+                : Icons.search_off_rounded,
+            title: _online.failed ? '在线搜索失败' : '没有搜索结果',
+            action: _online.failed
+                ? Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    children: [
+                      FilledButton.tonal(
+                        onPressed: _online.retry,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppColors.fieldFill,
+                          foregroundColor: AppColors.textPrimary,
+                          minimumSize: const Size(88, 44),
+                        ),
+                        child: const Text('重试'),
+                      ),
+                      TextButton(
+                        onPressed: _openBilibiliSearch,
+                        child: const Text('去 B 站搜'),
+                      ),
+                    ],
+                  )
+                : TextButton(
+                    onPressed: _pasteAndSearch,
+                    child: const Text('粘贴视频链接'),
+                  ),
           ),
-          top: 0,
+          top: hasLocalMatches ? 0 : 44,
         ),
       ];
     }
@@ -392,14 +425,9 @@ class _SearchViewState extends State<SearchView> {
     );
   }
 
-  Widget _retry(VoidCallback onPressed) => OutlinedButton.icon(
+  Widget _retry(VoidCallback onPressed) => TextButton(
         onPressed: onPressed,
-        icon: const Icon(Icons.refresh_rounded),
-        label: const Text('重试'),
-        style: OutlinedButton.styleFrom(
-          foregroundColor: AppColors.textPrimary,
-          side: const BorderSide(color: AppColors.hairlineStrong),
-        ),
+        child: const Text('重试'),
       );
 
   Widget _pagination({
@@ -551,35 +579,30 @@ class _SearchPrompt extends StatelessWidget {
 
 class _SearchStatus extends StatelessWidget {
   final String title;
-  final String? detail;
   final Widget? action;
   final bool announce;
 
   const _SearchStatus({
     required this.title,
-    this.detail,
     this.action,
     this.announce = true,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Semantics(
+    return Wrap(
+      spacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Semantics(
             liveRegion: announce,
             child: Text(title, style: AppTypography.bodyMedium),
           ),
-          if (detail != null) ...[
-            const SizedBox(height: 4),
-            Text(detail!, style: AppTypography.caption),
-          ],
-          if (action != null) action!,
-        ],
-      ),
+        ),
+        if (action != null) action!,
+      ],
     );
   }
 }

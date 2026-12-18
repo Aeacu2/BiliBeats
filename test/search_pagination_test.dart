@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:bilibeats/app/app_services.dart';
@@ -5,6 +6,7 @@ import 'package:bilibeats/screens/search_view.dart';
 import 'package:bilibeats/services/audio_player_handler.dart';
 import 'package:bilibeats/services/bilibili_sdk.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'audio_test_harness.dart';
@@ -18,22 +20,28 @@ void main() {
     useHermeticHttp();
   });
 
-  testWidgets('a keyword search can advance when the first page fits', (
+  testWidgets('general search can advance when the first page fits', (
     tester,
   ) async {
     const query = 'pagination regression';
     final pages = <int>[];
     BilibiliSdk.requestWith = (url, {cookies}) async {
       final uri = Uri.parse(url);
-      if (!uri.path.endsWith('/search/type')) return null;
+      if (!uri.path.endsWith('/search/all/v2')) return null;
       final page = int.parse(uri.queryParameters['page']!);
       pages.add(page);
       return jsonEncode({
         'code': 0,
         'data': {
+          'page': page,
+          'numPages': 2,
           'result': [
-            if (page <= 2)
-              {'bvid': 'pagination-$page', 'title': 'Result $page'},
+            {
+              'result_type': 'video',
+              'data': [
+                {'bvid': 'pagination-$page', 'title': 'Result $page'},
+              ],
+            },
           ],
         },
       });
@@ -71,11 +79,8 @@ void main() {
     expect(find.text('Result 1'), findsOneWidget);
     await tester.tap(find.text('加载更多'));
     await pumpUntil(tester, () => find.text('Result 2').evaluate().isNotEmpty);
-    await tester.tap(find.text('加载更多'));
-    await pumpUntil(tester, () => AppServices.instance.onlineSearch.reachedEnd);
-    await tester.pump();
-
-    expect(pages, [1, 2, 3]);
+    expect(AppServices.instance.onlineSearch.reachedEnd, isTrue);
+    expect(pages, [1, 2]);
     expect(find.text('加载更多'), findsNothing);
     expect(find.text('Result 1'), findsOneWidget);
     expect(find.text('Result 2'), findsOneWidget);
@@ -86,7 +91,20 @@ void main() {
   testWidgets('typing stays local and an online search failure can retry', (
     tester,
   ) async {
-    const query = 'retry regression';
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const query = 'retry & regression';
+    const launcherChannel = MethodChannel('plugins.flutter.io/url_launcher');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    MethodCall? launch;
+    messenger.setMockMethodCallHandler(launcherChannel, (call) async {
+      launch = call;
+      return true;
+    });
+    addTearDown(
+        () => messenger.setMockMethodCallHandler(launcherChannel, null));
     var searchRequests = 0;
     var fail = true;
     BilibiliSdk.requestWith = (url, {cookies}) async {
@@ -121,6 +139,11 @@ void main() {
     addTearDown(text.dispose);
     await tester.pumpWidget(
       MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
         home: Scaffold(
           body: SearchView(query: text, onSearchOnline: search.search),
         ),
@@ -135,10 +158,18 @@ void main() {
     await tester.tap(find.text('在哔哩哔哩搜索'));
     await pumpUntil(
       tester,
-      () => find.text('无法连接哔哩哔哩').evaluate().isNotEmpty,
+      () => find.text('在线搜索失败').evaluate().isNotEmpty,
     );
     expect(searchRequests, greaterThan(0));
-    expect(find.text('没有找到匹配结果'), findsNothing);
+    expect(find.text('没有搜索结果'), findsNothing);
+    await tester.tap(find.text('去 B 站搜'));
+    await tester.pump();
+    expect(launch?.method, 'launch');
+    final url = Uri.parse(launch!.arguments['url'] as String);
+    expect(url.host, 'search.bilibili.com');
+    expect(url.path, '/all');
+    expect(url.queryParameters, {'keyword': query});
+    expect(launch!.arguments['useWebView'], isFalse);
 
     fail = false;
     await tester.tap(find.text('重试'));
@@ -146,8 +177,20 @@ void main() {
       tester,
       () => find.text('Recovered result').evaluate().isNotEmpty,
     );
-    expect(find.text('已找到 1 个结果'), findsOneWidget);
-    expect(find.text('无法连接哔哩哔哩'), findsNothing);
+    expect(find.text('1 个结果'), findsOneWidget);
+    expect(find.text('在线搜索失败'), findsNothing);
+
+    BilibiliSdk.requestWith =
+        (url, {cookies}) async => '{"code":0,"data":{"result":[]}}';
+    unawaited(search.search(query));
+    await pumpUntil(
+      tester,
+      () => find.text('没有搜索结果').evaluate().isNotEmpty,
+    );
+    expect(find.text('没有搜索结果'), findsOneWidget);
+    expect(find.text('粘贴视频链接'), findsOneWidget);
+    expect(find.text('重试'), findsNothing);
+    expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(handler.dispose);

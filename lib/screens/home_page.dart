@@ -214,7 +214,7 @@ class _HomePageState extends State<HomePage>
             SliverToBoxAdapter(
               child: EmptyState(
                 icon: Icons.person_outline_rounded,
-                title: '下载歌曲后，会按歌手自动归类',
+                title: '暂无歌手',
               ),
             ),
           ];

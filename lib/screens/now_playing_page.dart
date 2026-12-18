@@ -17,6 +17,7 @@ import '../utils/format.dart';
 import '../utils/snack.dart';
 import '../widgets/artwork_backdrop.dart';
 import '../widgets/cached_cover_image.dart';
+import '../widgets/empty_state.dart';
 import '../widgets/expand_from_card.dart';
 import '../widgets/lyrics_sheet.dart';
 import '../widgets/lyrics_view.dart';
@@ -839,31 +840,17 @@ class _LyricsEmpty extends StatelessWidget {
   Widget build(BuildContext context) {
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.lyrics_outlined,
-                color: AppColors.textSecondary, size: 36),
-            const SizedBox(height: 14),
-            const Text('暂无歌词', style: AppTypography.title),
-            const SizedBox(height: 8),
-            const Text(
-              '搜索匹配歌词，或粘贴自己的歌词。',
-              textAlign: TextAlign.center,
-              style: AppTypography.bodyMedium,
+        child: EmptyState(
+          icon: Icons.lyrics_outlined,
+          title: '暂无歌词',
+          action: FilledButton.tonal(
+            onPressed: onFind,
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.white12,
+              foregroundColor: AppColors.textPrimary,
             ),
-            const SizedBox(height: 16),
-            FilledButton(
-              onPressed: onFind,
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.white12,
-                foregroundColor: AppColors.textSecondary,
-                minimumSize: const Size(48, 48),
-              ),
-              child: const Text('查找歌词'),
-            ),
-          ],
+            child: const Text('查找歌词'),
+          ),
         ),
       ),
     );

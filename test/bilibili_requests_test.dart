@@ -173,13 +173,162 @@ void main() {
       expect(first.tracks.single.title, 'Match 1');
       allowMusicResults = true;
       await BilibiliSdk.search(query);
-      expect((await first.next!(2)).single.title, 'Match 2');
+      expect((await first.next!(2)).tracks.single.title, 'Match 2');
       expect(requests, [
         (page: 1, musicOnly: true),
         (page: 1, musicOnly: false),
         (page: 1, musicOnly: true),
         (page: 2, musicOnly: false),
       ]);
+    });
+  });
+
+  group('keyword search fallback', () {
+    test('general search supplies and pages music when video APIs fail',
+        () async {
+      final paths = <String>[];
+      BilibiliSdk.requestWith = (url, {cookies}) async {
+        final uri = Uri.parse(url);
+        paths.add(uri.path);
+        expect(uri.queryParameters['keyword'], 'Taylor Swift');
+        if (uri.path.endsWith('/wbi/search/type')) return '{"code":-352}';
+        if (uri.path.endsWith('/search/type')) return null;
+        expect(cookies, isNull);
+        expect(uri.queryParameters['tids'], '3');
+        final page = int.parse(uri.queryParameters['page']!);
+        return jsonEncode({
+          'code': 0,
+          'data': {
+            'page': page,
+            'numPages': 50,
+            'pageinfo': {
+              'video': {'pages': 2},
+            },
+            'result': [
+              {
+                'result_type': 'media_ft',
+                'data': [
+                  {'bvid': 'other-content'}
+                ],
+              },
+              {
+                'result_type': 'video',
+                'data': [
+                  {
+                    'bvid': 'page-$page',
+                    'title': '<em>Taylor Swift</em> &amp; band',
+                    'duration': '3:45',
+                  },
+                ],
+              },
+            ],
+          },
+        });
+      };
+      addTearDown(() => BilibiliSdk.requestWith = null);
+
+      final result = await BilibiliSdk.startSearch('Taylor Swift');
+      expect(result.tracks.single.title, 'Taylor Swift & band');
+      expect(result.tracks.single.duration, 225);
+      expect(result.tracks.single.bvid, 'page-1');
+      final second = await result.next!(2);
+      expect(second.tracks.single.bvid, 'page-2');
+      expect(second.hasMore, isFalse);
+      expect(paths, [
+        '/x/web-interface/wbi/search/type',
+        '/x/web-interface/search/type',
+        '/x/web-interface/wbi/search/type',
+        '/x/web-interface/search/type',
+        '/x/web-interface/search/all/v2',
+        '/x/web-interface/search/all/v2',
+      ]);
+    });
+
+    test('general search can finish while the video endpoint is stalled',
+        () async {
+      final stalled = Completer<String?>();
+      final requestStarted = Completer<void>();
+      BilibiliSdk.requestWith = (url, {cookies}) async {
+        final uri = Uri.parse(url);
+        if (uri.path.endsWith('/search/type')) {
+          if (!requestStarted.isCompleted) requestStarted.complete();
+          return stalled.future;
+        }
+        return '{"code":0,"data":{"result":[{"result_type":"video",'
+            '"data":[{"bvid":"general","title":"Found first"}]}]}}';
+      };
+      addTearDown(() {
+        stalled.complete(null);
+        BilibiliSdk.requestWith = null;
+      });
+      final result = await BilibiliSdk.startSearch('slow video endpoint');
+      expect(requestStarted.isCompleted, isTrue);
+      expect(stalled.isCompleted, isFalse);
+      expect(result.tracks.single.title, 'Found first');
+    });
+
+    test('general search stops if the server repeats the first page', () async {
+      BilibiliSdk.requestWith = (url, {cookies}) async {
+        if (!Uri.parse(url).path.endsWith('/search/all/v2')) return null;
+        return '{"code":0,"data":{"page":1,"numPages":2,'
+            '"result":[{"result_type":"video","data":[{"bvid":"first"}]}]}}';
+      };
+      addTearDown(() => BilibiliSdk.requestWith = null);
+      final result = await BilibiliSdk.startSearch('repeated first page');
+      final second = await result.next!(2);
+      expect(second.tracks, isEmpty);
+      expect(second.hasMore, isFalse);
+    });
+
+    test('pagination switches endpoints when a later video page is refused',
+        () async {
+      final requests = <String>[];
+      BilibiliSdk.requestWith = (url, {cookies}) async {
+        final uri = Uri.parse(url);
+        final page = int.parse(uri.queryParameters['page']!);
+        expect(uri.queryParameters['tids'], '3');
+        final general = uri.path.endsWith('/search/all/v2');
+        requests.add('${general ? 'general' : 'video'}:$page');
+        if (!general && page > 1) return '{"code":-412}';
+        final videos = [
+          {'bvid': 'song-$page', 'title': 'Song $page'},
+        ];
+        return jsonEncode({
+          'code': 0,
+          'data': {
+            'page': page,
+            'numPages': 3,
+            'result': general
+                ? [
+                    {'result_type': 'video', 'data': videos}
+                  ]
+                : videos,
+          },
+        });
+      };
+      addTearDown(() => BilibiliSdk.requestWith = null);
+
+      final result = await BilibiliSdk.startSearch('available first page');
+      expect(result.tracks.single.title, 'Song 1');
+      final second = await result.next!(2);
+      expect(second.tracks.single.title, 'Song 2');
+      final third = await result.next!(3);
+      expect(third.tracks.single.title, 'Song 3');
+      expect(third.hasMore, isFalse);
+      expect(requests,
+          ['video:1', 'video:2', 'video:2', 'general:2', 'general:3']);
+    });
+
+    test('unexpected and challenged responses never count as empty', () async {
+      BilibiliSdk.requestWith = (url, {cookies}) async =>
+          switch (Uri.parse(url).path) {
+            '/x/web-interface/wbi/search/type' => '<html>Unavailable</html>',
+            '/x/web-interface/search/type' => '{"code":0,"data":{}}',
+            _ => '{"code":0,"data":{"v_voucher":"challenge","result":[]}}',
+          };
+      addTearDown(() => BilibiliSdk.requestWith = null);
+      await expectLater(
+          BilibiliSdk.search('music'), throwsA(isA<BiliApiException>()));
     });
   });
 

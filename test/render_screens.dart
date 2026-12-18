@@ -228,6 +228,30 @@ void main({bool accountOnly = false}) {
       await shot(tester, 'home_artists');
       await tester.tap(find.byTooltip('设置'));
       await shot(tester, 'settings');
+      await tester.tap(find.text('哔哩哔哩账号'));
+      await shot(tester, 'login_options');
+      var loginCodeAvailable = false;
+      BilibiliSdk.requestWith = (url, {cookies}) async {
+        if (url.endsWith('/qrcode/generate')) {
+          return loginCodeAvailable
+              ? '{"code":0,"data":{"url":"https://passport.bilibili.com","qrcode_key":"render"}}'
+              : null;
+        }
+        return '{"code":0,"data":{"code":86101}}';
+      };
+      addTearDown(() => BilibiliSdk.requestWith = null);
+      await tester.tap(find.text('扫码登录'));
+      await shot(tester, 'login_error');
+      loginCodeAvailable = true;
+      await tester.tap(find.text('重试'));
+      await shot(tester, 'login_qr');
+      Navigator.of(tester.element(find.text('用哔哩哔哩 App 扫码'))).pop();
+      await settle(tester);
+      BilibiliSdk.requestWith = null;
+      await tester.tap(find.text('音质升级'));
+      await shot(tester, 'quality_upgrade');
+      Navigator.of(tester.element(find.text('音质升级').last)).pop();
+      await settle(tester);
       final backup = find.text('资料库备份');
       if (backup.evaluate().isNotEmpty) {
         await tester.tap(backup);
@@ -257,6 +281,10 @@ void main({bool accountOnly = false}) {
         home: const NowPlayingPage(),
       ));
       await shot(tester, 'player');
+      await tester.tap(find.byTooltip('睡眠定时'));
+      await shot(tester, 'player_sleep_timer');
+      Navigator.of(tester.element(find.text('播完本首'))).pop();
+      await settle(tester);
       BilibiliSdk.requestWith = (url, {cookies}) async => jsonEncode({
             'code': 0,
             'data': {
@@ -304,6 +332,10 @@ void main({bool accountOnly = false}) {
       await settle(tester);
       await tester.tap(find.widgetWithText(TextButton, '歌词'));
       await shot(tester, 'player_lyrics');
+      await tester.tap(find.text('查找歌词'));
+      await shot(tester, 'lyrics_search');
+      await tester.tap(find.text('粘贴'));
+      await shot(tester, 'lyrics_editor');
       await finish(tester, handler);
     });
 
@@ -319,6 +351,12 @@ void main({bool accountOnly = false}) {
       await settle(tester);
       await tester.longPress(find.text('光年之外').last);
       await shot(tester, 'song_sheet');
+      await tester.tap(find.text('加入歌单'));
+      await shot(tester, 'song_playlist_picker');
+      Navigator.of(tester.element(find.text('加入歌单').last)).pop();
+      await settle(tester);
+      await tester.longPress(find.text('光年之外').last);
+      await settle(tester);
       await tester.tap(find.text('编辑信息'));
       await shot(tester, 'song_info');
       await tester.tapAt(const Offset(195, 60));
@@ -352,6 +390,19 @@ void main({bool accountOnly = false}) {
       await tester.tap(find.byType(TextField).first);
       await tester.enterText(find.byType(TextField).first, '周');
       await shot(tester, 'search');
+      BilibiliSdk.requestWith = (url, {cookies}) async => '{"code":-412}';
+      addTearDown(() => BilibiliSdk.requestWith = null);
+      await tester.enterText(find.byType(TextField).first, 'Taylor Swift');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await pumpUntil(tester, () => AppServices.instance.onlineSearch.failed);
+      await shot(tester, 'search_error');
+      tester.view.physicalSize = const Size(960, 1890);
+      await shot(tester, 'search_error_narrow');
+      BilibiliSdk.requestWith =
+          (url, {cookies}) async => '{"code":0,"data":{"result":[]}}';
+      await tester.tap(find.text('重试'));
+      await pumpUntil(tester, () => find.text('没有搜索结果').evaluate().isNotEmpty);
+      await shot(tester, 'search_empty');
       await finish(tester, handler);
     });
   }
@@ -388,7 +439,7 @@ void main({bool accountOnly = false}) {
       await settle(tester);
       await tester.tap(find.text('哔哩哔哩账号'));
       await shot(tester, 'account_options');
-      await tester.tap(find.text('B 站收藏夹 → BiliBeats'));
+      await tester.tap(find.text('导入 B 站收藏夹'));
       await shot(tester, 'favorite_folders');
       await tester.tap(find.text('夜里听'));
       await shot(tester, 'favorite_selection');

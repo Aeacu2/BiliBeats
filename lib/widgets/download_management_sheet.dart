@@ -284,13 +284,12 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
                 ),
               if (_libraryFailed)
                 SliverToBoxAdapter(
-                  child: Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                    child: OutlinedButton.icon(
+                  child: EmptyState(
+                    icon: Icons.error_outline_rounded,
+                    title: '无法读取离线歌曲',
+                    action: TextButton(
                       onPressed: _refreshLibrary,
-                      icon: const Icon(Icons.refresh_rounded),
-                      label: const Text('无法读取离线歌曲，点击重试'),
+                      child: const Text('重试'),
                     ),
                   ),
                 ),
@@ -317,11 +316,6 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
                       : const EmptyState(
                           icon: Icons.download_rounded,
                           title: '暂无下载',
-                          action: Text(
-                            '在歌曲旁点按下载，就可以离线收听。',
-                            style: AppTypography.caption,
-                            textAlign: TextAlign.center,
-                          ),
                         ),
                 ),
               const SliverToBoxAdapter(child: SizedBox(height: 16)),
@@ -494,7 +488,7 @@ class _ImportQueueCard extends StatelessWidget {
         : queue.failed == queue.pending
             ? '导入等待重试'
             : '正在导入资料库';
-    final progress = '${queue.completed}/${queue.total} 首已完成';
+    final progress = '${queue.completed}/${queue.total} 首';
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
       child: Column(
@@ -528,7 +522,7 @@ class _ImportQueueCard extends StatelessWidget {
                   onPressed: queue.paused
                       ? ImportDownloadQueue.continueDownloads
                       : ImportDownloadQueue.pause,
-                  label: Text(queue.paused ? '继续导入' : '暂停导入'),
+                  label: Text(queue.paused ? '继续' : '暂停'),
                 ),
               if (queue.failed > 0)
                 TextButton.icon(

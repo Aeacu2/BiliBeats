@@ -10,6 +10,7 @@ import '../services/bilibili_sdk.dart';
 import '../services/download_favorites.dart';
 import '../theme/app_theme.dart';
 import '../utils/snack.dart';
+import 'empty_state.dart';
 import 'sheet.dart';
 import 'song_tile.dart';
 
@@ -109,18 +110,18 @@ class _AccountOptionsState extends State<_AccountOptions> {
           SheetTitle(_account.name.isEmpty ? '哔哩哔哩' : _account.name),
           SheetAction(
               icon: Icons.star_outline_rounded,
-              label: 'B 站收藏夹 → BiliBeats',
+              label: '导入 B 站收藏夹',
               onTap: () => showAppSheet<void>(context,
                   expand: true,
                   builder: (_) => FavoriteFoldersSheet(account: _account))),
           SheetAction(
             icon: Icons.cloud_upload_outlined,
-            label: _backupBusy ? '正在同步下载…' : '已下载视频 → B 站收藏夹',
+            label: _backupBusy ? '正在备份…' : '备份下载记录到 B 站',
             onTap: _backupBusy ? null : _syncDownloads,
           ),
           const Padding(
             padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
-            child: Text('手动同步，只添加视频。下载备份保存在「BiliBeats 下载」收藏夹，不包含本地文件和分 P 选择。',
+            child: Text('仅备份视频，保存在「BiliBeats 下载」收藏夹。',
                 style: AppTypography.caption),
           ),
           SwitchListTile(
@@ -202,7 +203,7 @@ class _FavoriteFoldersSheetState extends State<FavoriteFoldersSheet> {
 
   @override
   Widget build(BuildContext context) => Column(children: [
-        const SheetTitle('导入收藏夹', detail: '选择视频后再下载'),
+        const SheetTitle('导入收藏夹'),
         Expanded(
             child: FutureBuilder<List<({int id, String title, int count})>?>(
           future: _folders,
@@ -212,14 +213,23 @@ class _FavoriteFoldersSheetState extends State<FavoriteFoldersSheet> {
             }
             final folders = snapshot.data;
             if (folders == null) {
-              return Center(
-                  child: TextButton(
-                      onPressed: () => setState(() {
-                            _folders = _fetchFolders();
-                          }),
-                      child: const Text('无法读取收藏夹，重试')));
+              return EmptyState(
+                icon: Icons.cloud_off_outlined,
+                title: '收藏夹加载失败',
+                action: TextButton(
+                  onPressed: () => setState(() {
+                    _folders = _fetchFolders();
+                  }),
+                  child: const Text('重试'),
+                ),
+              );
             }
-            if (folders.isEmpty) return const Center(child: Text('没有收藏夹'));
+            if (folders.isEmpty) {
+              return const EmptyState(
+                icon: Icons.folder_outlined,
+                title: '暂无收藏夹',
+              );
+            }
             return ListView.builder(
                 itemCount: folders.length,
                 itemBuilder: (context, i) {
@@ -374,7 +384,7 @@ class _FavoriteImportSheetState extends State<FavoriteImportSheet> {
   Widget build(BuildContext context) {
     final choices = _choices;
     final count = choices.where((t) => _selected.contains(t.id)).length;
-    return Column(children: [
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       SheetTitle('选择收藏', detail: widget.folderName),
       if (_loading || _failed)
         Expanded(
@@ -396,23 +406,27 @@ class _FavoriteImportSheetState extends State<FavoriteImportSheet> {
       else ...[
         Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Row(children: [
-              const Expanded(
-                  child: Text('按标题预选，可调整', style: AppTypography.caption)),
-              TextButton(
-                  onPressed: _busy
-                      ? null
-                      : () => setState(() {
-                            _selected.addAll(choices.map((t) => t.id));
-                          }),
-                  child: const Text('全选')),
-              TextButton(
-                  onPressed: _busy ? null : () => setState(_selected.clear),
-                  child: const Text('清空')),
-            ])),
+            child: Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => setState(() {
+                                _selected.addAll(choices.map((t) => t.id));
+                              }),
+                      child: const Text('全选')),
+                  TextButton(
+                      onPressed: _busy ? null : () => setState(_selected.clear),
+                      child: const Text('清空')),
+                ])),
         Expanded(
             child: choices.isEmpty
-                ? const Center(child: Text('没有可导入的视频'))
+                ? const EmptyState(
+                    icon: Icons.video_library_outlined,
+                    title: '没有可导入的视频',
+                  )
                 : ListView.builder(
                     itemCount: choices.length,
                     padding: const EdgeInsets.symmetric(horizontal: 12),
