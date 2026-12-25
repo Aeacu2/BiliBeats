@@ -34,6 +34,7 @@ class _AppShellState extends State<AppShell>
   final FocusNode _searchFocus = FocusNode();
   final ValueNotifier<String> _query = ValueNotifier('');
   bool _searchActive = false;
+  bool _preferOnlineSearch = false;
   late final AnimationController _searchAnim = AnimationController(
     vsync: this,
     duration: AppMotion.fast,
@@ -169,7 +170,10 @@ class _AppShellState extends State<AppShell>
     _searchText.clear();
     _searchFocus.unfocus();
     if (!clearedByText) _services.onlineSearch.clear();
-    setState(() => _searchActive = false);
+    setState(() {
+      _searchActive = false;
+      _preferOnlineSearch = false;
+    });
     if (AppMotion.reduceMotionOf(context)) {
       _searchAnim.value = 0.0;
     } else {
@@ -249,6 +253,7 @@ class _AppShellState extends State<AppShell>
                         child: SearchView(
                           query: _query,
                           onSearchOnline: _submitOnline,
+                          preferOnline: _preferOnlineSearch,
                         ),
                       ),
                     ),
@@ -258,7 +263,10 @@ class _AppShellState extends State<AppShell>
           ],
         );
       },
-      child: HomePage(onSearch: _searchFocus.requestFocus),
+      child: HomePage(onSearch: () {
+        setState(() => _preferOnlineSearch = true);
+        _searchFocus.requestFocus();
+      }),
     );
   }
 
@@ -346,13 +354,13 @@ class _DownloadsButton extends StatelessWidget {
           final status = [
             if (active > 0) '$active 首下载中',
             if (queue.pending > queue.failed)
-              queue.paused ? '导入已暂停' : '有待处理的导入任务',
+              queue.paused ? '批量下载已暂停' : '有待处理的下载任务',
             if (failed) '有失败的下载',
           ];
           return Semantics(
             value: status.isEmpty ? null : status.join('，'),
             child: IconButton(
-              tooltip: '下载',
+              tooltip: '下载管理',
               onPressed: () {
                 FocusManager.instance.primaryFocus?.unfocus();
                 DownloadManagementSheet.show(context);

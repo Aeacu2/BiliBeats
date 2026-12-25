@@ -8,6 +8,7 @@ import '../models/playlist.dart';
 import '../models/track.dart';
 import '../screens/artist_page.dart';
 import '../services/audio_folder.dart';
+import '../services/audio_player_handler.dart' show QueueAddResult;
 import '../services/database_service.dart';
 import '../services/download_manager.dart';
 import '../services/trim_store.dart';
@@ -18,8 +19,8 @@ import '../utils/format.dart';
 import '../utils/snack.dart';
 import 'cached_cover_image.dart';
 import 'delete_download.dart';
+import 'save_song.dart';
 import 'sheet.dart';
-import 'sleep_timer_sheet.dart';
 import 'track_info_sheet.dart';
 import 'trim_sheet.dart';
 
@@ -29,8 +30,7 @@ import 'trim_sheet.dart';
 /// primary action is then 下载并播放, which downloads first and starts the
 /// song only once it is on disk (the current song keeps playing meanwhile).
 ///
-/// Opened from the player ([forPlayer]) it drops 播放 and adds the
-/// player-level extras (睡眠定时).
+/// Opened from the player ([forPlayer]) it drops playback actions.
 class TrackSheet extends StatefulWidget {
   final Track track;
 
@@ -103,6 +103,30 @@ class _TrackSheetState extends State<TrackSheet> {
     unawaited(_downloads.startDownload(_latest()));
   }
 
+  Future<void> _enqueue({required bool next}) async {
+    Haptics.light();
+    final track = _latest();
+    final downloaded = _library.isDownloaded(track.id);
+    final messenger = ScaffoldMessenger.of(_dismiss());
+    if (!downloaded) {
+      showAppSnackBar(messenger, message: '下载完成后加入播放队列');
+    }
+    try {
+      final result =
+          await AppServices.instance.handler.enqueueTrack(track, next: next);
+      final message = switch (result) {
+        QueueAddResult.added => next ? '已安排在下一首' : '已加入播放队列',
+        QueueAddResult.alreadyQueued => '已在播放队列中',
+        QueueAddResult.unavailable => '歌曲未就绪，无法加入播放队列',
+        QueueAddResult.queueChanged => '播放队列已切换，可重新添加歌曲',
+      };
+      showAppSnackBar(messenger, message: message);
+    } catch (error) {
+      debugPrint('Adding to the playback queue failed: $error');
+      showAppSnackBar(messenger, message: '无法加入播放队列，请重试');
+    }
+  }
+
   Future<void> _toggleFavorite() async {
     if (_favBusy) return;
     _favBusy = true;
@@ -133,6 +157,11 @@ class _TrackSheetState extends State<TrackSheet> {
         final downloaded = _library.isDownloaded(track.id);
         final favorite = _library.isFavorite(track.id);
         final artists = LibraryController.artistNamesOf(track);
+        final uploader =
+            track.rawUploader ?? (track.isNamed ? '' : track.uploader);
+        final credit = !downloaded && uploader.isNotEmpty && uploader != 'UP主'
+            ? 'UP 主 $uploader'
+            : LibraryController.artistOf(track);
 
         return Column(
           mainAxisSize: MainAxisSize.min,
@@ -157,13 +186,13 @@ class _TrackSheetState extends State<TrackSheet> {
                       children: [
                         Text(
                           track.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                          maxLines: downloaded ? 2 : null,
+                          overflow: downloaded ? TextOverflow.ellipsis : null,
                           style: AppTypography.headline.copyWith(fontSize: 16),
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          LibraryController.artistOf(track),
+                          credit,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: AppTypography.caption.copyWith(fontSize: 13),
@@ -191,6 +220,18 @@ class _TrackSheetState extends State<TrackSheet> {
                 child: _primary(track, downloaded),
               ),
             const SizedBox(height: 4),
+            if (!widget.forPlayer && (downloaded || !track.isLocal)) ...[
+              SheetAction(
+                icon: Icons.playlist_play_rounded,
+                label: downloaded ? '下一首播放' : '下载后下一首播放',
+                onTap: () => _enqueue(next: true),
+              ),
+              SheetAction(
+                icon: Icons.queue_music_rounded,
+                label: downloaded ? '加入队列' : '下载并加入队列',
+                onTap: () => _enqueue(next: false),
+              ),
+            ],
             SheetAction(
               icon: Icons.playlist_add_rounded,
               label: '加入歌单',
@@ -242,7 +283,13 @@ class _TrackSheetState extends State<TrackSheet> {
                   );
                 },
               ),
-            if (downloaded && AudioFolder.supported)
+            if (downloaded && AudioFolder.canSaveSongs)
+              SheetAction(
+                icon: Icons.save_alt_rounded,
+                label: '保存到',
+                onTap: () => saveSong(context, track),
+              )
+            else if (downloaded && AudioFolder.supported)
               SheetAction(
                 icon: Icons.folder_open_rounded,
                 label: Platform.isMacOS ? '在 Finder 中显示' : '打开文件',
@@ -257,15 +304,6 @@ class _TrackSheetState extends State<TrackSheet> {
                             ? '无法打开音乐文件所在目录'
                             : '在系统「文件」App 的侧栏中打开 BiliBeats');
                   }
-                },
-              ),
-            if (widget.forPlayer)
-              SheetAction(
-                icon: Icons.bedtime_outlined,
-                label: '睡眠定时',
-                onTap: () {
-                  final parent = _dismiss();
-                  SleepTimerSheet.show(parent);
                 },
               ),
             if (downloaded)
@@ -309,25 +347,33 @@ class _TrackSheetState extends State<TrackSheet> {
             progress: task.fraction,
           );
         }
-        return Row(
-          children: [
-            Expanded(
-              child: PrimaryButton(
-                icon: Icons.play_arrow_rounded,
-                label: '下载并播放',
-                onPressed: _play,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: PrimaryButton(
-                icon: Icons.download_rounded,
-                label: '下载',
-                secondary: true,
-                onPressed: _download,
-              ),
-            ),
-          ],
+        final play = PrimaryButton(
+          icon: Icons.play_arrow_rounded,
+          label: '下载并播放',
+          onPressed: _play,
+        );
+        final download = PrimaryButton(
+          icon: Icons.download_rounded,
+          label: '仅下载',
+          secondary: true,
+          onPressed: _download,
+        );
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final textSize = MediaQuery.textScalerOf(context)
+                .scale(AppTypography.body.fontSize!);
+            if (constraints.maxWidth < 2 * (5 * textSize + 52) + 10) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [play, const SizedBox(height: 8), download],
+              );
+            }
+            return Row(children: [
+              Expanded(child: play),
+              const SizedBox(width: 10),
+              Expanded(child: download),
+            ]);
+          },
         );
       },
     );

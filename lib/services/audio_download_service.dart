@@ -1155,6 +1155,7 @@ class AudioDownloadService {
     // TLS hands over a record (~16 KiB) at a time: gathered here, the file
     // sees a few hundred writes for a song instead of a few thousand.
     final pending = BytesBuilder(copy: false);
+    var oversized = false;
     try {
       // Apply read timeout per chunk: stall >30s is failure. res itself has
       // no idle timeout once headers arrived; chunk stream can hang forever.
@@ -1165,6 +1166,11 @@ class AudioDownloadService {
       );
       await for (final chunk in timeoutRes) {
         if (_cancelled.contains(trackId)) throw const DownloadCancelled();
+        if (expectedReceived != null &&
+            chunk.length > expectedReceived - received) {
+          oversized = true;
+          throw const FormatException('下载长度超过响应声明的范围');
+        }
         pending.add(chunk);
         if (pending.length >= _writeBatchBytes) {
           await file.writeFrom(pending.takeBytes());
@@ -1182,17 +1188,19 @@ class AudioDownloadService {
     } finally {
       // What arrived before a dropped connection is kept for the resume.
       try {
-        if (pending.isNotEmpty) await file.writeFrom(pending.takeBytes());
+        if (!oversized && pending.isNotEmpty) {
+          await file.writeFrom(pending.takeBytes());
+        }
       } catch (_) {}
       try {
         await file.close();
       } catch (_) {}
+      if (oversized) await _discardPart(part, note);
     }
 
     // Truncated transfer (dropped connection mid-stream): fail loudly rather
     // than marking a half file as ready.
     if (expectedReceived != null && received != expectedReceived) {
-      if (received > expectedReceived) await _discardPart(part, note);
       throw Exception('下载长度异常 ($received/$expectedReceived 字节)');
     }
     if ((total == null || received == total) && received < _minAudioBytes) {

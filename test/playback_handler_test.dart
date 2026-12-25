@@ -146,7 +146,7 @@ void main() {
     await handler.playTrack(t[0], queue: t);
 
     fake.failNextSource = true;
-    await handler.playTrack(t[1], queue: t);
+    await handler.playTrack(t[1], queue: [t[1]]);
     expect(handler.currentTrack, t[0]);
     expect(fake.currentTag, t[0]);
 
@@ -196,6 +196,84 @@ void main() {
     expect(queueIds(handler), [t[0].id, t[1].id]);
     expect(handler.loopMode, LoopMode.all);
 
+    await handler.dispose();
+  });
+
+  test('queue edits preserve the current song and its position', () async {
+    final t =
+        await downloaded(['pb-edit-a', 'pb-edit-b', 'pb-edit-c', 'pb-edit-d']);
+    final fake = FakeAudioPlayer();
+    final handler = handlerFor(fake);
+    await handler.playTrack(t[0], queue: t.take(2).toList());
+    fake.positionValue = const Duration(seconds: 42);
+
+    expect(await handler.enqueueTrack(t[2], next: false), QueueAddResult.added);
+    expect(await handler.enqueueTrack(t[3], next: true), QueueAddResult.added);
+    expect(await handler.enqueueTrack(t[3], next: false),
+        QueueAddResult.alreadyQueued);
+    expect(queueIds(handler), [t[0].id, t[3].id, t[1].id, t[2].id]);
+    await handler.enqueueTrack(t[2], next: true);
+    expect(queueIds(handler), [t[0].id, t[2].id, t[3].id, t[1].id]);
+    await handler.moveQueuedTrack(t[1].id, t[2].id, after: false);
+    await handler.removeQueuedTrack(t[3].id);
+    await handler.removeQueuedTrack(t[0].id);
+    expect(queueIds(handler), [t[0].id, t[1].id, t[2].id]);
+    expect(handler.currentTrack, t[0]);
+    expect(handler.position, const Duration(seconds: 42));
+    expect(handler.isPlaying, isTrue);
+    expect(fake.setSourceCalls, 1);
+    expect(await AudioDownloadService.isDownloaded(t[3]), isTrue);
+    await handler.dispose();
+  });
+
+  test('selecting from the same collection seeks without reinstalling it',
+      () async {
+    final tracks = await downloaded(['pb-reuse-a', 'pb-reuse-b', 'pb-reuse-c']);
+    final fake = FakeAudioPlayer();
+    final handler = handlerFor(fake);
+    await handler.playTrack(tracks[0], queue: tracks);
+    final published = handler.queueSnapshot.tracks;
+    await handler.playTrack(tracks[2], queue: tracks);
+    await pumpEventQueue();
+    expect(fake.setSourceCalls, 1);
+    expect(handler.currentTrack, tracks[2]);
+    expect(identical(handler.queueSnapshot.tracks, published), isTrue);
+    await handler.dispose();
+  });
+
+  test('shuffled queue edits and playback order survive a restart', () async {
+    final t = await downloaded(
+        ['pb-edit-shuffle-a', 'pb-edit-shuffle-b', 'pb-edit-shuffle-c']);
+    final before = handlerFor(FakeAudioPlayer());
+    await before.playTrack(t[0], queue: t.take(2).toList());
+    await before.setShuffle(true);
+    await before.enqueueTrack(t[2], next: true);
+    expect(queueIds(before), [t[0].id, t[2].id, t[1].id]);
+    await before.moveQueuedTrack(t[1].id, t[2].id, after: false);
+    await before.saveSession();
+    expect(queueIds(before), [t[0].id, t[1].id, t[2].id]);
+    await before.dispose();
+
+    final after = handlerFor(FakeAudioPlayer());
+    await after.restoreSession();
+    expect(after.isShuffle, isTrue);
+    expect(after.isPlaying, isFalse);
+    expect(queueIds(after), [t[0].id, t[1].id, t[2].id]);
+    await after.skipToNext();
+    expect(after.currentTrack, t[1]);
+    await after.dispose();
+  });
+
+  test('concurrent adds seed an empty queue without starting playback',
+      () async {
+    final t = await downloaded(['pb-edit-empty-a', 'pb-edit-empty-b']);
+    final handler = handlerFor(FakeAudioPlayer());
+    final first = handler.enqueueTrack(t[0], next: false);
+    final second = handler.enqueueTrack(t[1], next: false);
+    expect(
+        await Future.wait([first, second]), everyElement(QueueAddResult.added));
+    expect(queueIds(handler), unorderedEquals([t[0].id, t[1].id]));
+    expect(handler.isPlaying, isFalse);
     await handler.dispose();
   });
 

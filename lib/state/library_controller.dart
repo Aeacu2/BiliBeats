@@ -294,6 +294,7 @@ class LibraryController extends ChangeNotifier {
   }
 
   static bool _samePlays(Map<String, PlayStat> a, Map<String, PlayStat> b) {
+    if (identical(a, b)) return true;
     if (a.length != b.length) return false;
     for (final entry in a.entries) {
       final other = b[entry.key];

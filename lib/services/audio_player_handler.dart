@@ -164,6 +164,8 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Latest metadata per id. Native tags are immutable, so edits made while
   /// a track is queued are applied when reading tags back.
   final Map<String, Track> _latest = {};
+  bool _queueMetadataChanged = false;
+  ja.SequenceState? _publishedSequence;
 
   /// Bumped by every queue-replacing request. A slower, older request that
   /// finishes later cannot overwrite a newer one.
@@ -177,6 +179,7 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
   int? _navTarget;
 
   bool _recordHistory = true;
+  String? _queuedBeforePlayback;
   Future<void>? _restoring;
   bool _resumeAfterInterruption = false;
   int _autoAdvanceHolds = 0;
@@ -280,17 +283,31 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
     if (_disposed || _installing > 0) return;
 
     final state = _player.sequenceState;
-    final order = _order(state);
-    final tracks = <Track>[];
-    for (final i in order) {
-      final track = _trackOf(state.sequence[i]);
-      if (track != null) tracks.add(track);
+    final old = queueNotifier.value;
+    final published = _publishedSequence;
+    var tracks = old.tracks;
+    // just_audio reuses these lists for index and loop-mode notifications.
+    // Only queue edits, shuffle changes and metadata edits need a new list.
+    if (_queueMetadataChanged ||
+        !identical(published?.sequence, state.sequence) ||
+        published?.shuffleModeEnabled != state.shuffleModeEnabled ||
+        (state.shuffleModeEnabled &&
+            !identical(published?.shuffleIndices, state.shuffleIndices))) {
+      tracks = [
+        for (final i in _order(state))
+          if (_trackOf(state.sequence[i]) case final Track track) track,
+      ];
+      _queueMetadataChanged = false;
     }
+    _publishedSequence = state;
 
     final current = _trackOf(state.currentSource);
-    final index = current == null || state.currentIndex == null
-        ? -1
-        : order.indexOf(state.currentIndex!);
+    final nativeIndex = state.currentIndex;
+    final index = switch ((current, nativeIndex, state.shuffleModeEnabled)) {
+      (null, _, _) || (_, null, _) => -1,
+      (_, final int i, true) => state.shuffleIndices.indexOf(i),
+      (_, final int i, false) => i,
+    };
 
     final previous = nowPlaying.value;
     if (current?.id != previous?.id) {
@@ -302,18 +319,20 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
       _applyLoudness(current);
     }
 
-    final old = queueNotifier.value;
-    final tracksChanged = !_sameInstances(old.tracks, tracks);
+    final tracksChanged =
+        !identical(old.tracks, tracks) && !_sameInstances(old.tracks, tracks);
     if (tracksChanged ||
         old.currentIndex != index ||
         old.isShuffle != state.shuffleModeEnabled ||
         old.loopMode != _loopMode) {
-      queueNotifier.value = PlaybackQueueSnapshot(
-        tracks: tracks,
-        currentIndex: index,
-        isShuffle: state.shuffleModeEnabled,
-        loopMode: _loopMode,
-      );
+      queueNotifier.value = tracksChanged
+          ? PlaybackQueueSnapshot(
+              tracks: tracks,
+              currentIndex: index,
+              isShuffle: state.shuffleModeEnabled,
+              loopMode: _loopMode,
+            )
+          : old.withPlayback(index, state.shuffleModeEnabled, _loopMode);
       if (tracksChanged) {
         queue.add(List<MediaItem>.unmodifiable(tracks.map(_mediaItemFor)));
       }
@@ -333,6 +352,7 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
 
   void _announce(Track? track) {
     if (_disposed) return;
+    if (_queuedBeforePlayback != track?.id) _queuedBeforePlayback = null;
     nowPlaying.value = track;
     _applyLoudness(track);
     if (track == null) {
@@ -506,6 +526,12 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
     _progressSaveTimer?.cancel();
 
     if (playing) {
+      final queued = _queuedBeforePlayback;
+      _queuedBeforePlayback = null;
+      final track = currentTrack;
+      if (queued != null && track?.id == queued) {
+        unawaited(DatabaseService.addRecentlyPlayed(track!));
+      }
       _progressSaveTimer = Timer.periodic(
         const Duration(seconds: 20),
         (_) {
@@ -526,7 +552,7 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   void _broadcastState() {
-    if (_disposed) return;
+    if (_disposed || _installing > 0) return;
     final playing = _player.playing;
     final state = _player.sequenceState;
     final current = state.currentIndex;
@@ -735,6 +761,7 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
         await DatabaseService.setTrackLoudness(track.id, loudness);
         if (_disposed || !_isQueued(track.id)) return;
         _latest[track.id] = _resolve(track).copyWith(loudness: loudness);
+        _queueMetadataChanged = true;
         _publish();
       } catch (error) {
         debugPrint('Loudness lookup failed: $error');
@@ -823,6 +850,7 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
     bool autoplay = true,
     bool recordHistory = true,
     bool? shuffle,
+    List<int>? restoredShuffleOrder,
     LoopMode? loopMode,
   }) async {
     if (_disposed || tracks.isEmpty) return false;
@@ -860,7 +888,7 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
         if (shuffle != null && shuffle != previousShuffleMode) {
           await _player.setShuffleModeEnabled(shuffle);
         }
-        final order = _SteadyShuffleOrder();
+        final order = _SteadyShuffleOrder(restoredShuffleOrder);
         _shuffleOrder = order;
         await _player.setAudioSources(
           sources,
@@ -1015,14 +1043,48 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
       start = 0;
     }
 
+    final position = TrimStore.of(tracks[start].id)?.start ?? Duration.zero;
+    if (wasLocal && await _seekInCurrentQueue(tracks, start, position, token)) {
+      return;
+    }
     await _install(
       tracks,
       start,
       token: token,
-      position: TrimStore.of(tracks[start].id)?.start ?? Duration.zero,
+      position: position,
       autoplay: !behind,
     );
   }
+
+  Future<bool> _seekInCurrentQueue(
+    List<Track> tracks,
+    int to,
+    Duration position,
+    int token,
+  ) =>
+      _serializedQueue(() async {
+        if (_disposed ||
+            token != _selection ||
+            _player.processingState != ja.ProcessingState.ready) {
+          return false;
+        }
+        final sequence = _player.sequenceState.sequence;
+        if (sequence.length != tracks.length) return false;
+        for (var i = 0; i < tracks.length; i++) {
+          if (!identical(_trackOf(sequence[i]), tracks[i])) return false;
+        }
+        _navTarget = null;
+        try {
+          await _player.seek(position, index: to);
+        } catch (error) {
+          debugPrint('Seeking in the existing queue failed: $error');
+          return false;
+        }
+        if (!_disposed && token == _selection && !_player.playing) {
+          _startPlayback();
+        }
+        return true;
+      });
 
   /// Starts a whole collection (本地, 收藏, a playlist) with list looping.
   /// Non-downloaded items are left out.
@@ -1059,6 +1121,137 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
     );
   }
 
+  /// Adds a track without changing the current item or starting playback.
+  /// An explicit request for an online track first downloads it for offline use.
+  Future<QueueAddResult> enqueueTrack(Track track, {required bool next}) async {
+    if (_disposed) return QueueAddResult.unavailable;
+    final token = _selection;
+    if (!await AudioDownloadService.isDownloadedById(track.id)) {
+      if (track.isLocal || _disposed) return QueueAddResult.unavailable;
+      await DownloadManager.instance.startDownload(track);
+    }
+    final folder = await AudioDownloadService.audioFolder();
+    return _serializedQueue(() async {
+      if (_disposed || token != _selection) return QueueAddResult.queueChanged;
+      final downloaded = await DatabaseService.downloadedTrack(track.id);
+      final local = downloaded == null ? null : _resolve(downloaded);
+      if (local == null ||
+          !await AudioDownloadService.isDownloadedById(track.id)) {
+        return QueueAddResult.unavailable;
+      }
+      if (_disposed || token != _selection) return QueueAddResult.queueChanged;
+      final state = _player.sequenceState;
+      final order = _order(state);
+      final current = state.currentIndex;
+      final existing =
+          state.sequence.indexWhere((s) => _trackOf(s)?.id == local.id);
+      if (existing >= 0 && (!next || existing == current)) {
+        return QueueAddResult.alreadyQueued;
+      }
+      final rank =
+          next && current != null ? order.indexOf(current) + 1 : order.length;
+      return _editNativeQueue(() async {
+        if (existing >= 0) {
+          final from = order.indexOf(existing);
+          await _moveInPlayOrder(state, from, rank - (from < rank ? 1 : 0));
+        } else {
+          final source = ja.AudioSource.file(
+            AudioDownloadService.audioPathIn(folder, local.id),
+            tag: local,
+          );
+          if (order.isEmpty) {
+            final shuffleOrder = _SteadyShuffleOrder();
+            await _player.setAudioSources([source],
+                initialPosition: TrimStore.of(local.id)?.start ?? Duration.zero,
+                shuffleOrder: shuffleOrder);
+            _shuffleOrder = shuffleOrder..steady = true;
+            await _applyNativeLoopMode();
+            _queuedBeforePlayback = local.id;
+          } else {
+            final shuffleOrder =
+                state.shuffleModeEnabled ? _shuffleOrder : null;
+            shuffleOrder?.insertionRank = rank;
+            try {
+              await _player.insertAudioSource(
+                  state.shuffleModeEnabled ? order.length : rank, source);
+            } finally {
+              shuffleOrder?.insertionRank = null;
+            }
+          }
+        }
+        return QueueAddResult.added;
+      }, recordHistory: order.isNotEmpty);
+    });
+  }
+
+  /// Moves a queued item relative to its drop target in the current play order.
+  Future<void> moveQueuedTrack(String id, String targetId,
+          {required bool after}) =>
+      _serializedQueue(() async {
+        if (_disposed || id == targetId) return;
+        final state = _player.sequenceState;
+        if (_trackOf(state.currentSource)?.id == id) return;
+        final order = _order(state);
+        final from =
+            order.indexWhere((i) => _trackOf(state.sequence[i])?.id == id);
+        final target = order
+            .indexWhere((i) => _trackOf(state.sequence[i])?.id == targetId);
+        if (from < 0 || target < 0) return;
+        final to = target + (after ? 1 : 0) - (from < target ? 1 : 0);
+        await _editNativeQueue(() => _moveInPlayOrder(state, from, to));
+      });
+
+  Future<void> removeQueuedTrack(String id) => _serializedQueue(() async {
+        if (_disposed) return;
+        final state = _player.sequenceState;
+        final index = state.sequence.indexWhere((s) => _trackOf(s)?.id == id);
+        if (index < 0 ||
+            index == state.currentIndex ||
+            state.sequence.length <= 1) {
+          return;
+        }
+        await _editNativeQueue(() => _player.removeAudioSourceAt(index));
+      });
+
+  Future<T> _editNativeQueue<T>(Future<T> Function() edit,
+      {bool recordHistory = true}) async {
+    _navTarget = null;
+    _installing++;
+    try {
+      return await edit();
+    } finally {
+      _installing--;
+      if (!_disposed) {
+        _recordHistory = recordHistory;
+        try {
+          _publish();
+        } finally {
+          _recordHistory = true;
+        }
+      }
+    }
+  }
+
+  Future<void> _moveInPlayOrder(
+      ja.SequenceState state, int from, int to) async {
+    if (from == to) return;
+    if (!state.shuffleModeEnabled) {
+      await _player.moveAudioSource(from, to);
+      return;
+    }
+    final order = _shuffleOrder!;
+    order.indices.insert(to, order.indices.removeAt(from));
+    // With a steady order, just_audio publishes the existing permutation
+    // to the native player without shuffling it a second time.
+    try {
+      await _player.shuffle();
+    } catch (_) {
+      order.indices.insert(from, order.indices.removeAt(to));
+      await _player.shuffle();
+      rethrow;
+    }
+  }
+
   /// Restores the last session, paused. Safe to call more than once: every
   /// caller waits for the one restore (a media button that starts the
   /// service presses play while the launch is still restoring).
@@ -1084,6 +1277,16 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
     final position = start < 0 ? Duration.zero : session.position;
     if (start < 0) start = 0;
 
+    List<int>? restoredShuffleOrder;
+    if (session.shuffle && session.shuffledTrackIds.isNotEmpty) {
+      final indices = {for (final (i, track) in tracks.indexed) track.id: i};
+      restoredShuffleOrder = [
+        for (final id in session.shuffledTrackIds)
+          if (indices.remove(id) case final int index) index,
+        ...indices.values,
+      ];
+    }
+
     await _install(
       tracks,
       start,
@@ -1092,6 +1295,7 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
       autoplay: false,
       recordHistory: false,
       shuffle: session.shuffle,
+      restoredShuffleOrder: restoredShuffleOrder,
       loopMode: session.loopMode,
     );
   }
@@ -1113,8 +1317,9 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Persists the current session now.
   Future<void> saveSession() async {
     _sessionSaveTimer?.cancel();
-    if (_disposed) return;
-    final sequence = _player.sequenceState.sequence;
+    if (_disposed || _installing > 0) return;
+    final state = _player.sequenceState;
+    final sequence = state.sequence;
     // Never overwrite a saved session with the empty state of a launch that
     // has not restored yet.
     if (sequence.isEmpty) return;
@@ -1126,6 +1331,12 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
             for (final source in sequence)
               if (source.tag case final Track track) track.id,
           ],
+          shuffledTrackIds: state.shuffleModeEnabled
+              ? [
+                  for (final index in _order(state))
+                    if (sequence[index].tag case final Track track) track.id,
+                ]
+              : const [],
           currentId: nowPlaying.value?.id,
           position: _player.position,
           shuffle: _player.shuffleModeEnabled,
@@ -1227,6 +1438,8 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> skipToPrevious() async {
+    if (_installing > 0) await _queueLock;
+    if (_disposed) return;
     final current = _player.sequenceState.currentIndex;
     if (_navTarget == null && current != null) {
       final start = _startAt(current);
@@ -1241,6 +1454,7 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Manual skips move through the queue even under repeat-one (only
   /// automatic advance repeats the track).
   Future<void> _skip(int offset) async {
+    if (_installing > 0) await _queueLock;
     if (_disposed) return;
     final state = _player.sequenceState;
     final order = _order(state);
@@ -1285,20 +1499,21 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> skipToQueueItem(int index) async {
     if (_disposed) return;
-    final order = _order(_player.sequenceState);
-    if (index < 0 || index >= order.length) return;
-    final target = order[index];
-    if (target < 0 || target >= _player.sequenceState.sequence.length) return;
-    await _player.seek(_startAt(target), index: target);
-    if (!_disposed && !_player.playing) _startPlayback();
+    final tracks = queueSnapshot.tracks;
+    if (index < 0 || index >= tracks.length) return;
+    await selectQueueTrack(tracks[index].id);
   }
 
   /// Jumps to a queued track by id (ids survive reshuffles; indices don't).
-  Future<void> selectQueueTrack(String trackId) async {
-    if (_disposed) return;
-    final index = queueNotifier.value.tracks.indexWhere((t) => t.id == trackId);
-    if (index >= 0) await skipToQueueItem(index);
-  }
+  Future<void> selectQueueTrack(String trackId) => _serializedQueue(() async {
+        if (_disposed) return;
+        final sequence = _player.sequenceState.sequence;
+        final index =
+            sequence.indexWhere((source) => _trackOf(source)?.id == trackId);
+        if (index < 0) return;
+        await _player.seek(_startAt(index), index: index);
+        if (!_disposed && !_player.playing) _startPlayback();
+      });
 
   /// Drops tracks whose files were deleted.
   Future<void> removeTracks(Set<String> ids) async {
@@ -1424,6 +1639,7 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
   void updateTrackMetadata(Track updated) {
     if (_disposed) return;
     _latest[updated.id] = updated;
+    _queueMetadataChanged = true;
     _publish();
   }
 
@@ -1550,7 +1766,28 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
 
 /// A shuffle that stays as it was dealt until asked to deal again.
 class _SteadyShuffleOrder extends ja.DefaultShuffleOrder {
+  _SteadyShuffleOrder([this._restored]);
+
+  List<int>? _restored;
   bool steady = false;
+  int? insertionRank;
+
+  @override
+  void insert(int index, int count) {
+    final restored = _restored;
+    _restored = null;
+    if (restored != null && restored.length == count && indices.isEmpty) {
+      indices.addAll(restored);
+      steady = true;
+      return;
+    }
+    super.insert(index, count);
+    final rank = insertionRank;
+    if (rank != null && count == 1) {
+      indices.remove(index);
+      indices.insert(rank, index);
+    }
+  }
 
   @override
   void shuffle({int? initialIndex}) {

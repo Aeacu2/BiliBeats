@@ -25,6 +25,9 @@ class SongTile extends StatelessWidget {
   final bool showActions;
   final bool? checked;
 
+  /// Video title and source credit for online results.
+  final bool showSource;
+
   /// Leading widget override (e.g. a selection check in edit mode).
   final Widget? leading;
 
@@ -40,9 +43,10 @@ class SongTile extends StatelessWidget {
   static const double artSize = 48;
   static const double extent = 64;
 
-  static double extentOf(BuildContext context) {
+  static double extentOf(BuildContext context, {bool showSource = false}) {
     final scale = MediaQuery.textScalerOf(context);
-    final textHeight = scale.scale(15) * 1.25 + scale.scale(13) * 1.3;
+    final textHeight =
+        scale.scale(15) * (showSource ? 2.5 : 1.25) + scale.scale(13) * 1.3;
     return math.max(extent, textHeight + 19).ceilToDouble();
   }
 
@@ -51,6 +55,7 @@ class SongTile extends StatelessWidget {
     required this.track,
     this.onTap,
     this.showActions = true,
+    this.showSource = false,
     this.checked,
     this.leading,
     this.trailing,
@@ -83,7 +88,7 @@ class SongTile extends StatelessWidget {
               : null,
           borderRadius: BorderRadius.circular(AppRadius.md),
           child: SizedBox(
-            height: extentOf(context),
+            height: extentOf(context, showSource: showSource),
             child: Padding(
               padding: const EdgeInsets.only(left: 4),
               child: Row(
@@ -111,9 +116,15 @@ class SongTile extends StatelessWidget {
                           current: handler.nowPlaying.value?.id == resolved.id,
                           downloaded:
                               services.library.isDownloaded(resolved.id),
-                          title: resolved.title,
-                          artist: LibraryController.artistOf(resolved),
-                          duration: resolved.duration,
+                          title: showSource && track.rawTitle.isNotEmpty
+                              ? track.rawTitle
+                              : resolved.title,
+                          artist: showSource
+                              ? track.rawUploader ?? track.uploader
+                              : LibraryController.artistOf(resolved),
+                          duration: showSource && track.duration > 0
+                              ? track.duration
+                              : resolved.duration,
                         );
                       },
                       builder: (context, state) {
@@ -125,9 +136,17 @@ class SongTile extends StatelessWidget {
                           :duration,
                         ) = state;
                         final second = detail ??
-                            (!downloaded && duration > 0
-                                ? '$artist · ${formatDuration(Duration(seconds: duration))}'
-                                : artist);
+                            (showSource
+                                ? [
+                                    if (duration > 0)
+                                      formatDuration(
+                                          Duration(seconds: duration)),
+                                    if (artist.isNotEmpty)
+                                      artist == 'UP主' ? artist : 'UP 主 $artist',
+                                  ].join(' · ')
+                                : !downloaded && duration > 0
+                                    ? '$artist · ${formatDuration(Duration(seconds: duration))}'
+                                    : artist);
                         return Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -137,7 +156,7 @@ class SongTile extends StatelessWidget {
                               excludeSemantics: current,
                               child: Text(
                                 title,
-                                maxLines: 1,
+                                maxLines: showSource ? 2 : 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: AppTypography.body.copyWith(
                                   fontWeight: current

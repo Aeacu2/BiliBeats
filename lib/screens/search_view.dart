@@ -18,16 +18,17 @@ import '../widgets/sheet.dart';
 import '../widgets/shimmer.dart';
 import '../widgets/song_tile.dart';
 
-/// Typing searches the downloaded library. Submitting searches Bilibili and
-/// keeps local matches available above the online results.
+/// Shows local matches as you type and submits online searches on demand.
 class SearchView extends StatefulWidget {
   final ValueListenable<String> query;
   final ValueChanged<String> onSearchOnline;
+  final bool preferOnline;
 
   const SearchView({
     super.key,
     required this.query,
     required this.onSearchOnline,
+    this.preferOnline = false,
   });
 
   @override
@@ -41,7 +42,8 @@ class _SearchViewState extends State<SearchView> {
   OnlineSearchController get _online => _services.onlineSearch;
   RecommendationsController get _recs => _services.recommendations;
 
-  bool _localExpanded = false;
+  bool _showOnline = false;
+  String? _loadingQuery;
   bool _historyExpanded = false;
   String _lastQuery = '';
   String? _localCacheQuery;
@@ -49,7 +51,6 @@ class _SearchViewState extends State<SearchView> {
   List<Track>? _localCacheSource;
   bool _paginationScheduled = false;
 
-  static const int _localPreview = 3;
   static const int _historyPreview = 6;
 
   @override
@@ -57,12 +58,19 @@ class _SearchViewState extends State<SearchView> {
     super.initState();
     _listen();
     _lastQuery = widget.query.value.trim();
+    _showOnline = widget.preferOnline ||
+        (_lastQuery.isNotEmpty && _online.query == _lastQuery);
+    _online.addListener(_onOnlineChanged);
     if (_lastQuery.isEmpty) _recs.ensureLoaded();
   }
 
   @override
   void didUpdateWidget(covariant SearchView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.preferOnline != widget.preferOnline &&
+        (widget.preferOnline || widget.query.value.trim().isEmpty)) {
+      _showOnline = widget.preferOnline;
+    }
     if (oldWidget.query == widget.query) return;
     oldWidget.query.removeListener(_onQueryChanged);
     _listen();
@@ -72,6 +80,7 @@ class _SearchViewState extends State<SearchView> {
   @override
   void dispose() {
     widget.query.removeListener(_onQueryChanged);
+    _online.removeListener(_onOnlineChanged);
     super.dispose();
   }
 
@@ -89,8 +98,23 @@ class _SearchViewState extends State<SearchView> {
     final query = widget.query.value.trim();
     if (query == _lastQuery) return;
     _lastQuery = query;
-    _localExpanded = false;
-    if (query.isEmpty) _recs.ensureLoaded();
+    if (query.isEmpty) {
+      _showOnline = widget.preferOnline;
+      _recs.ensureLoaded();
+    }
+  }
+
+  void _onOnlineChanged() {
+    final loadingQuery = _online.loading ? _online.query : null;
+    if (loadingQuery != null && loadingQuery != _loadingQuery) {
+      _showOnline = true;
+    }
+    _loadingQuery = loadingQuery;
+  }
+
+  void _selectScope(bool online, String query) {
+    setState(() => _showOnline = online);
+    if (online && _online.query != query) widget.onSearchOnline(query);
   }
 
   List<Track> _localMatches(String query) {
@@ -172,7 +196,8 @@ class _SearchViewState extends State<SearchView> {
           !_recs.failed &&
           !_recs.loadMoreFailed) {
         unawaited(_recs.loadMore());
-      } else if (_online.query == query &&
+      } else if (_showOnline &&
+          _online.query == query &&
           _online.results.isNotEmpty &&
           !_online.loadMoreFailed) {
         unawaited(_online.loadMore());
@@ -187,19 +212,57 @@ class _SearchViewState extends State<SearchView> {
       listenable: _changes,
       builder: (context, _) {
         final query = widget.query.value.trim();
-        return NotificationListener<ScrollNotification>(
+        final results = NotificationListener<ScrollNotification>(
           onNotification: _onScroll,
           child: CustomScrollView(
             // A new query always starts at the top, even when the previous
             // one was scrolled far into its results.
-            key: ValueKey(query),
+            key: ValueKey((query, _showOnline)),
             primary: false,
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             slivers: [
-              if (query.isEmpty) ..._idle() else ..._results(query),
+              if (query.isEmpty)
+                ..._idle()
+              else if (_showOnline)
+                ..._onlineResults(query)
+              else
+                ..._localResults(query),
               const SliverToBoxAdapter(child: SizedBox(height: 24)),
             ],
           ),
+        );
+        if (query.isEmpty) return results;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+              child: SegmentedButton<bool>(
+                showSelectedIcon: false,
+                style: ButtonStyle(
+                  side: const WidgetStatePropertyAll(
+                      BorderSide(color: AppColors.hairline)),
+                  backgroundColor: WidgetStateProperty.resolveWith((states) =>
+                      states.contains(WidgetState.selected)
+                          ? Color.alphaBlend(
+                              AppColors.white12, AppColors.fieldFill)
+                          : AppColors.fieldFill),
+                  foregroundColor: WidgetStateProperty.resolveWith((states) =>
+                      states.contains(WidgetState.selected)
+                          ? AppColors.textPrimary
+                          : AppColors.textSecondary),
+                ),
+                segments: const [
+                  ButtonSegment(value: false, label: Text('本机')),
+                  ButtonSegment(value: true, label: Text('B 站')),
+                ],
+                selected: {_showOnline},
+                onSelectionChanged: (selection) =>
+                    _selectScope(selection.single, query),
+              ),
+            ),
+            Expanded(child: results),
+          ],
         );
       },
     );
@@ -292,7 +355,7 @@ class _SearchViewState extends State<SearchView> {
           ),
           top: 0,
         ),
-      _songs(_recs.tracks),
+      _songs(_recs.tracks, online: true),
       if (!_recs.failed && !_recs.loading && !_recs.reachedEnd)
         _pagination(
           loading: _recs.loadingMore,
@@ -302,61 +365,30 @@ class _SearchViewState extends State<SearchView> {
     ];
   }
 
-  List<Widget> _results(String query) {
+  List<Widget> _localResults(String query) {
     final matches = _localMatches(query);
-    final submitted = _online.query == query;
-    final canCollapse = submitted && matches.length > _localPreview;
-    final visible = canCollapse && !_localExpanded
-        ? matches.take(_localPreview).toList()
-        : matches;
     return [
-      if (!submitted)
-        _inset(
-          _SearchPrompt(
-            onTap: () => widget.onSearchOnline(query),
-          ),
-        ),
       if (matches.isNotEmpty) ...[
         SliverToBoxAdapter(
           child: _SectionHeader(
-            title: '我的音乐',
-            subtitle: '${matches.length} 首匹配',
-            action: canCollapse
-                ? TextButton(
-                    onPressed: () =>
-                        setState(() => _localExpanded = !_localExpanded),
-                    child: Text(
-                      _localExpanded ? '收起' : '全部 ${matches.length} 首',
-                    ),
-                  )
-                : null,
+            title: '${matches.length} 首匹配',
           ),
         ),
-        _songs(visible, queue: _services.library.downloaded),
-      ] else if (!submitted)
+        _songs(matches),
+      ] else
         _inset(
           const _SearchStatus(
             title: '设备上没有匹配的歌曲',
             announce: false,
           ),
         ),
-      if (submitted) ...[
-        if (matches.isNotEmpty || _online.results.isNotEmpty)
-          SliverToBoxAdapter(
-            child: _SectionHeader(
-              title: '哔哩哔哩',
-              subtitle: _online.results.isEmpty
-                  ? null
-                  : '${_online.results.length} 个结果',
-              announce: true,
-            ),
-          ),
-        ..._onlineResults(hasLocalMatches: matches.isNotEmpty),
-      ],
     ];
   }
 
-  List<Widget> _onlineResults({required bool hasLocalMatches}) {
+  List<Widget> _onlineResults(String query) {
+    if (_online.query != query) {
+      return [_inset(_SearchPrompt(onTap: () => widget.onSearchOnline(query)))];
+    }
     if (_online.loading) return const [_LoadingResults('正在搜索哔哩哔哩…')];
     if (_online.results.isEmpty) {
       return [
@@ -392,12 +424,18 @@ class _SearchViewState extends State<SearchView> {
                     child: const Text('粘贴视频链接'),
                   ),
           ),
-          top: hasLocalMatches ? 0 : 44,
+          top: 32,
         ),
       ];
     }
     return [
-      _songs(_online.results),
+      SliverToBoxAdapter(
+        child: _SectionHeader(
+          title: '${_online.results.length} 个结果',
+          announce: true,
+        ),
+      ),
+      _songs(_online.results, online: true),
       if (!_online.reachedEnd)
         _pagination(
           loading: _online.loadingMore,
@@ -407,18 +445,19 @@ class _SearchViewState extends State<SearchView> {
     ];
   }
 
-  Widget _songs(List<Track> tracks, {List<Track>? queue}) {
+  Widget _songs(List<Track> tracks, {bool online = false}) {
     return SliverPadding(
       padding: const EdgeInsets.fromLTRB(16, 0, 12, 0),
       sliver: SliverFixedExtentList.builder(
-        itemExtent: SongTile.extentOf(context),
+        itemExtent: SongTile.extentOf(context, showSource: online),
         itemCount: tracks.length,
         itemBuilder: (context, index) {
           final track = tracks[index];
           return SongTile(
             track: track,
-            queue: queue,
-            onTap: () => openTrack(context, track, queue: queue),
+            showSource: online,
+            queue: tracks,
+            onTap: () => openTrack(context, track, queue: tracks),
           );
         },
       ),

@@ -24,7 +24,7 @@ class ImportQueueState {
   int get total => completed + pending;
 }
 
-/// Shared persistent download queue for library and Bilibili imports.
+/// Shared persistent download queue for imports and playlist downloads.
 class ImportDownloadQueue {
   ImportDownloadQueue._();
 
@@ -70,6 +70,8 @@ class ImportDownloadQueue {
       ];
 
   static bool contains(String id) => _pending.any((p) => p.track.id == id);
+
+  static Set<String> get pendingIds => {for (final p in _pending) p.track.id};
 
   /// Songs an import has yet to download.
   static final ValueNotifier<int> remaining = ValueNotifier(0);

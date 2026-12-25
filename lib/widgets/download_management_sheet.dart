@@ -16,6 +16,7 @@ import '../utils/format.dart';
 import '../utils/snack.dart';
 import 'delete_download.dart';
 import 'empty_state.dart';
+import 'save_song.dart';
 import 'sheet.dart';
 import 'song_tile.dart';
 import 'track_download_button.dart';
@@ -170,7 +171,7 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('取消剩余导入？'),
+        title: const Text('取消剩余下载？'),
         content: const Text('已经下载的歌曲会留在设备上。'),
         actions: [
           TextButton(
@@ -180,7 +181,7 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
           TextButton(
             onPressed: () => Navigator.pop(context, true),
             child:
-                const Text('取消导入', style: TextStyle(color: AppColors.danger)),
+                const Text('取消下载', style: TextStyle(color: AppColors.danger)),
           ),
         ],
       ),
@@ -271,7 +272,7 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
                 ),
               if (queued.isNotEmpty)
                 _section(
-                  queue.paused ? '已暂停' : '等待下载',
+                  '等待下载',
                   queued.length,
                   (context, index) => _queuedRow(queued[index]),
                 ),
@@ -440,7 +441,13 @@ class _DownloadManagementSheetState extends State<DownloadManagementSheet> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (AudioFolder.supported)
+          if (AudioFolder.canSaveSongs)
+            _icon(
+              tooltip: '保存到',
+              icon: Icons.save_alt_rounded,
+              onPressed: () => saveSong(context, track),
+            )
+          else if (AudioFolder.supported)
             _icon(
               tooltip: Platform.isMacOS ? '在 Finder 中显示' : '打开文件',
               icon: Icons.folder_open_rounded,
@@ -484,10 +491,10 @@ class _ImportQueueCard extends StatelessWidget {
     final queueAction =
         TextButton.styleFrom(foregroundColor: AppColors.textSecondary);
     final title = queue.paused
-        ? '导入已暂停'
+        ? '批量下载已暂停'
         : queue.failed == queue.pending
-            ? '导入等待重试'
-            : '正在导入资料库';
+            ? '批量下载等待重试'
+            : '批量下载中';
     final progress = '${queue.completed}/${queue.total} 首';
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
@@ -507,7 +514,7 @@ class _ImportQueueCard extends StatelessWidget {
             color: AppColors.textSecondary,
             backgroundColor: AppColors.white12,
             borderRadius: BorderRadius.circular(AppRadius.pill),
-            semanticsLabel: '资料库导入进度',
+            semanticsLabel: '批量下载进度',
           ),
           const SizedBox(height: 6),
           Wrap(
@@ -533,7 +540,7 @@ class _ImportQueueCard extends StatelessWidget {
                 ),
               TextButton(
                 onPressed: onCancel,
-                child: const Text('取消剩余导入',
+                child: const Text('取消剩余下载',
                     style: TextStyle(color: AppColors.textSecondary)),
               ),
             ],

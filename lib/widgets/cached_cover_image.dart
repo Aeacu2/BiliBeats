@@ -112,6 +112,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   // Avoid requesting absurdly large thumbnails.
   static const int _maxEdge = 1080;
   static const int _maxCacheDim = 2048;
+  static const int _maxCoverBytes = 8 << 20;
 
   // Deduplicates concurrent downloads of the same URL: two list rows showing
   // the same cover would otherwise both write to the same `.part` file and
@@ -350,49 +351,45 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       // Without these a stalled connection left the row on its placeholder
       // (and its entry in [_inFlight]) for good.
       const patience = Duration(seconds: 20);
-      final req = await _client.getUrl(Uri.parse(fetchUrl)).timeout(patience);
+      final req =
+          await openHttpRequest(_client.getUrl(Uri.parse(fetchUrl)), patience);
       req.headers.set('Referer', 'https://www.bilibili.com/');
       req.headers.set('User-Agent', kBiliUserAgent);
-      final res = await req.close().timeout(
-        patience,
-        onTimeout: () {
-          req.abort();
-          throw TimeoutException('Cover request timed out');
-        },
-      );
+      final res = await closeHttpRequest(req, patience);
 
-      if (res.statusCode != 200) {
-        await res.drain<void>().timeout(
-          patience,
-          onTimeout: () {
-            req.abort();
-            throw TimeoutException('Cover error drain timed out');
-          },
-        );
+      if (res.statusCode != HttpStatus.ok ||
+          res.contentLength > _maxCoverBytes) {
+        await discardHttpBody(res);
         return null;
       }
 
       final part = File('${file.path}.part');
       try {
-        final sink = part.openWrite();
-        var completed = false;
+        final RandomAccessFile output;
         try {
-          await sink.addStream(res.timeout(
-            patience,
-            onTimeout: (eventSink) {
-              req.abort();
-              eventSink.addError(TimeoutException('Cover stream timed out'));
-              eventSink.close();
-            },
-          ));
-          completed = true;
+          output = await part.open(mode: FileMode.write);
+        } catch (_) {
+          await discardHttpBody(res);
+          rethrow;
+        }
+        final reader = StreamIterator(res);
+        final deadline = Stopwatch()..start();
+        var bytes = 0;
+        try {
+          while (await reader.moveNext().timeout(patience - deadline.elapsed)) {
+            final chunk = reader.current;
+            bytes += chunk.length;
+            if (bytes > _maxCoverBytes) return null;
+            await output.writeFrom(chunk);
+          }
         } finally {
-          if (!completed) req.abort();
-          await sink.close();
+          try {
+            await reader.cancel();
+          } finally {
+            await output.close();
+          }
         }
-        if (await part.length() == 0) {
-          return null;
-        }
+        if (bytes == 0) return null;
         await part.rename(file.path);
         return file;
       } finally {

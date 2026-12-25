@@ -25,6 +25,26 @@ class BiliAccountSheet {
     await showAppSheet<void>(context,
         builder: (_) => _AccountOptions(account: account));
   }
+
+  static Future<void> importFavorites(BuildContext context) async {
+    try {
+      await BiliAccountStore.ensureLoaded();
+      if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (BiliAccountStore.current.value == null) {
+        await BiliLogin.start(context);
+      }
+      if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final account = BiliAccountStore.current.value;
+      if (account != null) {
+        await showAppSheet<void>(context,
+            expand: true,
+            builder: (_) => FavoriteFoldersSheet(account: account));
+      }
+    } catch (error) {
+      debugPrint('Opening Bilibili favorites failed: $error');
+      if (context.mounted) showAppToast(context, message: '无法打开 B 站收藏夹，请重试');
+    }
+  }
 }
 
 class _AccountOptions extends StatefulWidget {
@@ -111,17 +131,15 @@ class _AccountOptionsState extends State<_AccountOptions> {
           SheetAction(
               icon: Icons.star_outline_rounded,
               label: '导入 B 站收藏夹',
-              onTap: () => showAppSheet<void>(context,
-                  expand: true,
-                  builder: (_) => FavoriteFoldersSheet(account: _account))),
+              onTap: () => BiliAccountSheet.importFavorites(context)),
           SheetAction(
             icon: Icons.cloud_upload_outlined,
-            label: _backupBusy ? '正在备份…' : '备份下载记录到 B 站',
+            label: _backupBusy ? '正在同步…' : '同步下载记录到 B 站',
             onTap: _backupBusy ? null : _syncDownloads,
           ),
           const Padding(
             padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
-            child: Text('仅备份视频，保存在「BiliBeats 下载」收藏夹。',
+            child: Text('把视频链接收藏到 B 站的「BiliBeats 下载」收藏夹。',
                 style: AppTypography.caption),
           ),
           SwitchListTile(

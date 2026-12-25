@@ -359,7 +359,7 @@ void main() {
       (tester) async {
     final handler = await boot(tester);
 
-    await tester.tap(find.byTooltip('下载'));
+    await tester.tap(find.byTooltip('下载管理'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('下载管理'), findsOneWidget);
@@ -386,7 +386,7 @@ void main() {
   testWidgets('offline sort uses a sheet and can order songs by file size',
       (tester) async {
     final handler = await boot(tester);
-    await tester.tap(find.byTooltip('下载'));
+    await tester.tap(find.byTooltip('下载管理'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     await pumpUntil(

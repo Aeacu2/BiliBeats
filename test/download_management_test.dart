@@ -127,7 +127,7 @@ void main() {
             body: SongTile(
       track: track.copyWith(coverUrl: ''),
     ))));
-    expect(find.byTooltip('下载'), findsOneWidget);
+    expect(find.byTooltip('下载供离线播放'), findsOneWidget);
 
     late final Future<void> download;
     await tester.runAsync(() async {
@@ -143,10 +143,11 @@ void main() {
     });
     final menu = find.byTooltip('更多');
     await pumpUntil(tester, () => menu.evaluate().isNotEmpty);
-    expect(find.byTooltip('下载'), findsNothing);
+    expect(find.byTooltip('下载供离线播放'), findsNothing);
 
     await tester.runAsync(() => DatabaseService.removeDownloadedTrack(track));
-    await pumpUntil(tester, () => find.byTooltip('下载').evaluate().isNotEmpty);
+    await pumpUntil(
+        tester, () => find.byTooltip('下载供离线播放').evaluate().isNotEmpty);
     expect(menu, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(handler.dispose);

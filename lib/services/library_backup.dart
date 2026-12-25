@@ -4,7 +4,6 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/services.dart' show MethodChannel;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/lyrics.dart';
@@ -12,6 +11,7 @@ import '../models/playlist.dart';
 import '../models/track.dart';
 import 'audio_download_service.dart';
 import 'database_service.dart';
+import 'document_picker.dart';
 import 'lyrics_store.dart';
 import 'store_files.dart';
 
@@ -22,7 +22,6 @@ typedef BackupContents = ({int songs, int playlists, int audio, int lyrics});
 class LibraryBackup {
   LibraryBackup._();
 
-  static const _files = MethodChannel('bilibeats/backup');
   static final _localId = RegExp(r'^local_[0-9a-f]{20}$');
   static final _biliId = RegExp(r'^BV[A-Za-z0-9]+$');
   static final _part = RegExp(r'^[1-9][0-9]*$');
@@ -70,18 +69,14 @@ class LibraryBackup {
         final file = File('${scratch.path}/BiliBeats-$date.bilibeats');
         await write(file);
         if (!canPresent()) return false;
-        return await _files.invokeMethod<bool>('save', {'path': file.path}) ==
-            true;
+        return DocumentPicker.save(file.path);
       });
 
   /// Validates the entire selected archive before asking to merge its data.
   static Future<bool> openFile(Future<bool> Function(BackupContents) confirm) =>
       _inScratch((scratch) async {
         final file = File('${scratch.path}/incoming.bilibeats');
-        if (await _files.invokeMethod<bool>('open', {'path': file.path}) !=
-            true) {
-          return false;
-        }
+        if (!await DocumentPicker.open(file.path)) return false;
         return restore(file, scratch, confirm: confirm);
       });
 

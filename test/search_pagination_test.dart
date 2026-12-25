@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:bilibeats/app/app_services.dart';
+import 'package:bilibeats/models/track.dart';
 import 'package:bilibeats/screens/search_view.dart';
 import 'package:bilibeats/services/audio_player_handler.dart';
 import 'package:bilibeats/services/bilibili_sdk.dart';
+import 'package:bilibeats/services/database_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,8 +17,9 @@ import 'fake_audio_player.dart';
 import 'player_page_harness.dart' show pumpUntil;
 
 void main() {
+  late Directory docs;
   setUpAll(() async {
-    final docs = await stubDocs('search_pagination');
+    docs = await stubDocs('search_pagination');
     addTearDown(() => docs.delete(recursive: true));
     useHermeticHttp();
   });
@@ -121,7 +125,12 @@ void main() {
                 'code': 0,
                 'data': {
                   'result': [
-                    {'bvid': 'retry-success', 'title': 'Recovered result'},
+                    {
+                      'bvid': 'retry-success',
+                      'title': '【Premiere】Recovered result',
+                      'author': 'Actual uploader',
+                      'duration': '03:16',
+                    },
                   ],
                 },
               },
@@ -155,7 +164,7 @@ void main() {
     expect(searchRequests, 0);
     expect(find.text('设备上没有匹配的歌曲'), findsOneWidget);
 
-    await tester.tap(find.text('在哔哩哔哩搜索'));
+    await tester.tap(find.text('B 站'));
     await pumpUntil(
       tester,
       () => find.text('在线搜索失败').evaluate().isNotEmpty,
@@ -175,9 +184,13 @@ void main() {
     await tester.tap(find.text('重试'));
     await pumpUntil(
       tester,
-      () => find.text('Recovered result').evaluate().isNotEmpty,
+      () => find.text('【Premiere】Recovered result').evaluate().isNotEmpty,
     );
     expect(find.text('1 个结果'), findsOneWidget);
+    expect(find.text('03:16 · UP 主 Actual uploader'), findsOneWidget);
+    expect(
+        tester.widget<Text>(find.text('【Premiere】Recovered result')).maxLines,
+        2);
     expect(find.text('在线搜索失败'), findsNothing);
 
     BilibiliSdk.requestWith =
@@ -194,5 +207,49 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(handler.dispose);
+  });
+
+  testWidgets('local search playback queues only the matching songs',
+      (tester) async {
+    final tracks = [
+      for (final title in ['match first', 'other track', 'match second'])
+        Track(
+          id: title.replaceAll(' ', '_'),
+          bvid: 'BVtest',
+          cid: 1,
+          title: title,
+          rawTitle: title,
+          uploader: 'artist',
+          coverUrl: '',
+          duration: 123,
+        ),
+    ];
+    final handler = (await tester.runAsync(() async {
+      final audio = Directory('${docs.path}/bilibeat_audio')
+        ..createSync(recursive: true);
+      for (final track in tracks) {
+        File('${audio.path}/audio_${track.id}.m4a').writeAsBytesSync([0]);
+        File('${audio.path}/audio_${track.id}.ready').createSync();
+      }
+      await DatabaseService.saveDownloadedTracks(tracks);
+      final handler = BiliBeatsAudioHandler(
+          player: FakeAudioPlayer(), manageAudioSession: false);
+      AppServices.init(handler);
+      await AppServices.instance.library.reload();
+      return handler;
+    }))!;
+    final query = ValueNotifier('match');
+    addTearDown(query.dispose);
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+      body: SearchView(query: query, onSearchOnline: (_) {}),
+    )));
+    await tester.tap(find.text('match first'));
+    await pumpUntil(tester, () => handler.currentTrack?.id == tracks.first.id);
+    expect(
+        handler.queueSnapshot.tracks, unorderedEquals([tracks[0], tracks[2]]));
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(handler.dispose);
+    await tester.pump(const Duration(seconds: 5));
   });
 }

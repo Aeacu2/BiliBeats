@@ -19,11 +19,12 @@ class CollectionHeader extends StatelessWidget {
   /// Artists get a portrait-like circle; playlists a rounded square.
   final bool round;
 
-  /// Songs that can play now. The buttons are hidden when [showActions] is
-  /// false and disabled when this is empty.
+  /// Songs that can play now. Playback actions are shown when this is nonempty.
   final List<Track> playable;
   final int count;
   final bool showActions;
+  final String? downloadLabel;
+  final VoidCallback? onDownload;
 
   const CollectionHeader({
     super.key,
@@ -35,13 +36,15 @@ class CollectionHeader extends StatelessWidget {
     this.placeholderColor = AppColors.textMuted,
     this.round = false,
     this.showActions = true,
+    this.downloadLabel,
+    this.onDownload,
   });
-
-  static const double _art = 176;
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(round ? _art / 2 : AppRadius.lg);
+    final size = MediaQuery.sizeOf(context);
+    final art = (size.shortestSide * 0.39).clamp(96.0, 176.0);
+    final radius = BorderRadius.circular(round ? art / 2 : AppRadius.lg);
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
       child: Column(
@@ -61,10 +64,10 @@ class CollectionHeader extends StatelessWidget {
             child: ClipRRect(
               borderRadius: radius,
               child: coverUrl.isNotEmpty
-                  ? CachedCoverImage(url: coverUrl, width: _art, height: _art)
+                  ? CachedCoverImage(url: coverUrl, width: art, height: art)
                   : SizedBox(
-                      width: _art,
-                      height: _art,
+                      width: art,
+                      height: art,
                       child: ColoredBox(
                         color: AppColors.fieldFill,
                         child: Icon(placeholder,
@@ -92,7 +95,7 @@ class CollectionHeader extends StatelessWidget {
             textAlign: TextAlign.center,
             style: AppTypography.caption.copyWith(fontSize: 13),
           ),
-          if (showActions && count > 0) ...[
+          if (showActions && playable.isNotEmpty) ...[
             const SizedBox(height: 18),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 400),
@@ -102,9 +105,7 @@ class CollectionHeader extends StatelessWidget {
                     child: PrimaryButton(
                       icon: Icons.play_arrow_rounded,
                       label: '播放',
-                      onPressed: playable.isEmpty
-                          ? null
-                          : () => playCollection(playable),
+                      onPressed: () => playCollection(playable),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -113,14 +114,30 @@ class CollectionHeader extends StatelessWidget {
                       icon: Icons.shuffle_rounded,
                       label: '随机',
                       secondary: true,
-                      onPressed: playable.isEmpty
-                          ? null
-                          : () => playCollection(playable, shuffle: true),
+                      onPressed: () => playCollection(playable, shuffle: true),
                     ),
                   ),
                 ],
               ),
             ),
+          ],
+          if (showActions && downloadLabel != null) ...[
+            SizedBox(height: playable.isEmpty ? 18 : 10),
+            if (playable.isEmpty)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 400),
+                child: PrimaryButton(
+                  icon: Icons.download_rounded,
+                  label: downloadLabel!,
+                  onPressed: onDownload,
+                ),
+              )
+            else
+              TextButton.icon(
+                icon: const Icon(Icons.download_rounded, size: 18),
+                label: Text(downloadLabel!),
+                onPressed: onDownload,
+              ),
           ],
         ],
       ),

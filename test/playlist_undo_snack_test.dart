@@ -11,9 +11,11 @@ import 'package:bilibeats/screens/settings_sheet.dart';
 import 'package:bilibeats/services/audio_player_handler.dart';
 import 'package:bilibeats/services/bili_account.dart';
 import 'package:bilibeats/services/database_service.dart';
+import 'package:bilibeats/services/import_download_queue.dart';
 import 'package:bilibeats/services/library_transfer.dart';
 import 'package:bilibeats/state/library_controller.dart';
 import 'package:bilibeats/theme/app_theme.dart';
+import 'package:bilibeats/widgets/playback_queue_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -112,6 +114,120 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 5));
   }
+
+  testWidgets('filtering keeps selections and bulk undo restores their order',
+      (tester) async {
+    final playlist = (await tester.runAsync(() async {
+      final playlist = await DatabaseService.createPlaylist('filter_test');
+      await DatabaseService.addTrackToPlaylist(playlist.id, tracks[0]);
+      return playlist;
+    }))!;
+    final handler = await boot(tester, PlaylistPage(playlistId: playlist.id));
+    await tester.tap(find.byTooltip('添加歌曲'));
+    await tester.pumpAndSettle();
+    final input = find.byType(TextField);
+    await tester.enterText(input, 'singer_1');
+    await tester.pump();
+    expect(find.text('undo_song_2'), findsNothing);
+    await tester.tap(find.text('undo_song_1'));
+    await tester.enterText(input, 'singer_3');
+    await tester.pump();
+    expect(find.text('undo_song_1'), findsNothing);
+    await tester.tap(find.text('undo_song_3'));
+    await tester.pump();
+    await tester.tap(find.text('添加 2 首'));
+    await settleIO(tester);
+
+    final expected = [tracks[1].id, tracks[3].id, tracks[0].id];
+    List<String> currentOrder() => LibraryController.instance.playlists
+        .firstWhere((p) => p.id == playlist.id)
+        .tracks
+        .map((t) => t.id)
+        .toList();
+    expect(currentOrder(), expected);
+    await tester.tap(find.descendant(
+        of: find.byType(SliverAppBar), matching: find.byTooltip('更多')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('编辑'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('undo_song_1'));
+    await tester.tap(find.text('undo_song_0'));
+    await tester.pump();
+    await tester.tap(find.text('移出 2 首'));
+    await pumpUntil(tester, () => find.text('撤销').evaluate().isNotEmpty);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(currentOrder(), [tracks[3].id]);
+    await tester.tap(find.text('撤销'));
+    await pumpUntil(tester, () => currentOrder().length == 3);
+    expect(currentOrder(), expected);
+    await finish(tester, handler);
+  });
+
+  testWidgets('an online-only playlist offers batch download and in-row retry',
+      (tester) async {
+    const track = Track(
+      id: 'BVbatchProbe_p1',
+      bvid: 'BVbatchProbe',
+      cid: 1,
+      title: 'batch_probe',
+      rawTitle: 'batch_probe',
+      uploader: 'singer',
+      coverUrl: '',
+      duration: 200,
+    );
+    final playlist = (await tester.runAsync(() async {
+      ImportDownloadQueue.resetForTest();
+      await ImportDownloadQueue.cancelAll();
+      final playlist = await DatabaseService.createPlaylist('batch_test');
+      await DatabaseService.addTrackToPlaylist(playlist.id, track);
+      return playlist;
+    }))!;
+    var attempts = 0;
+    ImportDownloadQueue.downloadWith = (_) async {
+      attempts++;
+      if (attempts == 1) return false;
+      await DatabaseService.saveDownloadedTrack(track);
+      return true;
+    };
+    addTearDown(ImportDownloadQueue.resetForTest);
+    final handler = await boot(tester, PlaylistPage(playlistId: playlist.id));
+    expect(find.text('下载全部'), findsOneWidget);
+    expect(find.text('随机'), findsNothing);
+    await tester.runAsync(() => tester.tap(find.text('下载全部')));
+    await pumpUntil(tester, () => find.byTooltip('重试下载').evaluate().isNotEmpty);
+    expect(find.text('下载失败'), findsOneWidget);
+    await tester.runAsync(() => tester.tap(find.byTooltip('重试下载')));
+    await pumpUntil(tester, () => find.text('随机').evaluate().isNotEmpty);
+    expect(attempts, 2);
+    expect(find.text('下载全部'), findsNothing);
+    expect(find.byTooltip('重试下载'), findsNothing);
+    await finish(tester, handler);
+  });
+
+  testWidgets('editing the playback queue moves and removes upcoming tracks',
+      (tester) async {
+    final handler =
+        await boot(tester, const Scaffold(body: PlaybackQueueSheet()));
+    await tester.runAsync(() => handler.playTrack(tracks[0], queue: tracks));
+    await pumpUntil(tester, () => find.text('编辑队列').evaluate().isNotEmpty);
+    await tester.tap(find.text('编辑队列'));
+    await tester.pumpAndSettle();
+    final last = find.byKey(ValueKey(tracks[3].id));
+    await tester.drag(
+      find.descendant(
+          of: last, matching: find.byIcon(Icons.drag_handle_rounded)),
+      const Offset(0, -130),
+    );
+    await tester.pumpAndSettle();
+    expect(handler.queueSnapshot.tracks.indexOf(tracks[3]), lessThan(3));
+    await tester
+        .tap(find.descendant(of: last, matching: find.byTooltip('移出队列')));
+    await tester.pumpAndSettle();
+    expect(handler.queueSnapshot.tracks, tracks.take(3).toList());
+    expect(handler.currentTrack, tracks[0]);
+    expect(handler.isPlaying, isTrue);
+    await finish(tester, handler);
+  });
 
   testWidgets(
     'swiping off 收藏 shows 撤销, restores at index, and auto-dismisses after 4s',
@@ -251,7 +367,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(SettingsSheet), findsOneWidget);
 
-      final export = find.text('导出资料库');
+      final export = find.text('复制迁移码');
       await tester.ensureVisible(export);
       await tester.pumpAndSettle();
       await tester.tap(export);
@@ -318,7 +434,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(SettingsSheet), findsOneWidget);
 
-      final import = find.text('导入资料库');
+      final import = find.text('从迁移码导入');
       await tester.ensureVisible(import);
       await tester.pumpAndSettle();
       await tester.tap(import);

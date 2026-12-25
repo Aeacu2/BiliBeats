@@ -30,9 +30,9 @@ import java.util.concurrent.RejectedExecutionException
 
 class MainActivity : AudioServiceActivity() {
     private val pickRequest = 2001
-    private val backupRequest = 2002
-    private data class BackupPick(val file: File, val save: Boolean, val result: MethodChannel.Result)
-    private var pendingBackup: BackupPick? = null
+    private val documentRequest = 2002
+    private data class DocumentPick(val file: File, val save: Boolean, val result: MethodChannel.Result)
+    private var pendingDocument: DocumentPick? = null
     private var backupChannel: MethodChannel? = null
     private var localChannel: MethodChannel? = null
     private var permissionsChannel: MethodChannel? = null
@@ -115,8 +115,8 @@ class MainActivity : AudioServiceActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == backupRequest) {
-            finishBackupPick(if (resultCode == RESULT_OK) data?.data else null)
+        if (requestCode == documentRequest) {
+            finishDocumentPick(if (resultCode == RESULT_OK) data?.data else null)
             return
         }
         if (requestCode != pickRequest) {
@@ -138,38 +138,50 @@ class MainActivity : AudioServiceActivity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun pickBackup(path: String, save: Boolean, result: MethodChannel.Result) {
-        if (pendingBackup != null) {
-            result.error("busy", "A backup picker is already open", null)
+    private fun pickDocument(
+        path: String,
+        save: Boolean,
+        name: String?,
+        mimeType: String?,
+        result: MethodChannel.Result,
+    ) {
+        if (pendingDocument != null) {
+            result.error("busy", "A document picker is already open", null)
             return
         }
         val file = File(path)
         val intent = Intent(if (save) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
-            .setType(if (save) "application/octet-stream" else "*/*")
-        if (save) intent.putExtra(Intent.EXTRA_TITLE, file.name)
+            .setType(if (save) mimeType ?: "application/octet-stream" else "*/*")
+        if (save) intent.putExtra(Intent.EXTRA_TITLE, name ?: file.name)
         try {
-            pendingBackup = BackupPick(file, save, result)
-            startActivityForResult(intent, backupRequest)
+            pendingDocument = DocumentPick(file, save, result)
+            startActivityForResult(intent, documentRequest)
         } catch (_: ActivityNotFoundException) {
-            pendingBackup = null
+            pendingDocument = null
             result.error("picker", "No system file picker", null)
+        } catch (_: SecurityException) {
+            pendingDocument = null
+            result.error("picker", "Cannot launch the system file picker", null)
         }
     }
 
-    private fun finishBackupPick(uri: Uri?) {
-        val pick = pendingBackup ?: return
+    private fun finishDocumentPick(uri: Uri?) {
+        val pick = pendingDocument ?: return
         if (uri == null) {
-            pendingBackup = null
+            pendingDocument = null
             pick.result.success(false)
             return
         }
         copying.execute {
             val ok = try {
                 if (pick.save) {
-                    val output = contentResolver.openOutputStream(uri, "wt")
-                        ?: throw IOException("Cannot open backup destination")
-                    output.use { out -> pick.file.inputStream().use { it.copyTo(out) } }
+                    pick.file.inputStream().use { input ->
+                        if (input.channel.size() == 0L) throw IOException("Source file is empty")
+                        val output = contentResolver.openOutputStream(uri, "wt")
+                            ?: throw IOException("Cannot open destination")
+                        output.use { input.copyTo(it) }
+                    }
                 } else {
                     val input = contentResolver.openInputStream(uri)
                         ?: throw IOException("Cannot open backup source")
@@ -177,13 +189,18 @@ class MainActivity : AudioServiceActivity() {
                 }
                 true
             } catch (_: Exception) {
+                // ACTION_CREATE_DOCUMENT gives us a new file. Remove a failed
+                // copy if the selected provider allows it.
+                if (pick.save) {
+                    runCatching { DocumentsContract.deleteDocument(contentResolver, uri) }
+                }
                 false
             }
             main.post {
-                if (pendingBackup === pick) {
-                    pendingBackup = null
+                if (pendingDocument === pick) {
+                    pendingDocument = null
                     if (ok) pick.result.success(true)
-                    else pick.result.error("backup_io", "Cannot copy backup file", null)
+                    else pick.result.error("document_io", "Cannot copy document", null)
                 }
             }
         }
@@ -217,8 +234,11 @@ class MainActivity : AudioServiceActivity() {
                     val path = call.argument<String>("path")
                     when {
                         call.method != "open" && call.method != "save" -> result.notImplemented()
-                        path.isNullOrEmpty() -> result.error("path", "Missing backup path", null)
-                        else -> pickBackup(path, call.method == "save", result)
+                        path.isNullOrEmpty() -> result.error("path", "Missing document path", null)
+                        else -> pickDocument(
+                            path, call.method == "save", call.argument<String>("name"),
+                            call.argument<String>("mimeType"), result,
+                        )
                     }
                 }
             }
@@ -347,8 +367,8 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onDestroy() {
-        pendingBackup?.result?.success(false)
-        pendingBackup = null
+        pendingDocument?.result?.success(false)
+        pendingDocument = null
         pendingPick?.let { pick ->
             pendingPick = null
             if (flutterEngine != null) {

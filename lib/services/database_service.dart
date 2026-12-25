@@ -112,6 +112,7 @@ class DatabaseService {
 
   /// Track id -> how often and when it was last really listened to.
   static final Map<String, PlayStat> _plays = {};
+  static Map<String, PlayStat>? _playStatsSnapshot;
 
   static final List<Playlist> _playlists = [_emptyFavorites()];
 
@@ -891,6 +892,7 @@ class DatabaseService {
     final resolved = track.isNamed ? track : (_knownCopy(track) ?? track);
     final alreadyFirst =
         _recentlyPlayed.isNotEmpty && _recentlyPlayed.first.id == resolved.id;
+    if (alreadyFirst && identical(_recentlyPlayed.first, resolved)) return;
     _recentlyPlayed.removeWhere((t) => t.id == resolved.id);
     _recentlyPlayed.insert(0, resolved);
     if (_recentlyPlayed.length > _historyLimit) _recentlyPlayed.removeLast();
@@ -907,6 +909,7 @@ class DatabaseService {
       count: (before?.count ?? 0) + 1,
       last: at ?? DateTime.now(),
     );
+    _playStatsSnapshot = null;
     await StoreFiles.save(
         _playsFile, {for (final e in _plays.entries) e.key: e.value.toMap()});
     _historyChanged();
@@ -914,7 +917,7 @@ class DatabaseService {
 
   static Future<Map<String, PlayStat>> getPlayStats() async {
     await _ensureLoaded();
-    return Map.unmodifiable(_plays);
+    return _playStatsSnapshot ??= Map.unmodifiable(_plays);
   }
 
   // ---------------------------------------------------------------------------
@@ -1148,10 +1151,22 @@ class DatabaseService {
   /// Puts [track] back into a playlist at [index] (an undone removal).
   static Future<void> insertTrackInPlaylist(
           String playlistId, Track track, int index) =>
+      restorePlaylistTracks(playlistId, [(track: track, index: index)]);
+
+  /// Restores a removal in one write. Entries are in their original order.
+  static Future<void> restorePlaylistTracks(
+          String playlistId, List<({Track track, int index})> removed) =>
       _editTracks(playlistId, (list) {
-        if (list.any((t) => t.id == track.id)) return false;
-        list.insert(index.clamp(0, list.length), _knownCopy(track) ?? track);
-        return true;
+        final have = {for (final track in list) track.id};
+        final known = _knownCopies();
+        var restored = false;
+        for (final (:track, :index) in removed) {
+          if (track.isLocal && !_downloadedById.containsKey(track.id)) continue;
+          if (!have.add(track.id)) continue;
+          list.insert(index.clamp(0, list.length), known[track.id] ?? track);
+          restored = true;
+        }
+        return restored;
       });
 
   static Future<void> removeTrackFromPlaylist(

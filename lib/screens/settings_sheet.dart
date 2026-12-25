@@ -20,6 +20,7 @@ import '../theme/app_theme.dart';
 import '../utils/snack.dart';
 import '../widgets/bili_account_sheet.dart';
 import '../widgets/download_management_sheet.dart';
+import '../widgets/import_local_songs.dart';
 import '../widgets/library_backup_sheet.dart';
 import '../widgets/quality_upgrade_sheet.dart';
 import '../widgets/sheet.dart';
@@ -109,8 +110,7 @@ class _SettingsSheetState extends State<SettingsSheet>
           if (!mounted || !_isCurrent) return;
           await Clipboard.setData(ClipboardData(text: text));
           if (mounted && _isCurrent) {
-            showAppToast(context,
-                message: '已复制 ${snapshot.tracks.length} 首，在另一台设备上导入');
+            showAppToast(context, message: '已复制迁移码，在另一台设备上从迁移码导入');
           }
         },
         '无法复制资料库，请重试',
@@ -157,21 +157,7 @@ class _SettingsSheetState extends State<SettingsSheet>
 
   Future<void> _importLocal() => _runOperation(
         _SettingsOperation.local,
-        () async {
-          final result = await LocalSongs.pick();
-          if (!mounted || !_isCurrent) return;
-          if (result == null) {
-            showAppToast(context, message: '没有可以选择文件的应用');
-            return;
-          }
-          final added = result.added.length;
-          final message = [
-            if (added > 0) '已导入 $added 首',
-            if (result.existing.isNotEmpty) '${result.existing.length} 首已在资料库中',
-            if (result.failed > 0) '${result.failed} 个文件无法导入',
-          ].join('，');
-          if (message.isNotEmpty) showAppToast(context, message: message);
-        },
+        () => importLocalSongs(context),
         '无法导入音频文件，请重试',
       );
 
@@ -341,27 +327,30 @@ class _SettingsSheetState extends State<SettingsSheet>
                   if (LibraryBackup.supported)
                     _SettingAction(
                       icon: Icons.backup_outlined,
-                      label: '资料库备份',
+                      label: '文件备份与恢复',
+                      detail: '含离线音频、歌单、封面和歌词',
                       onTap: available
                           ? () => LibraryBackupSheet.show(context)
                           : null,
                     ),
                   _SettingAction(
                     icon: Icons.ios_share_rounded,
-                    label: '导出资料库',
+                    label: '复制迁移码',
+                    detail: '在线歌曲与歌单清单',
                     busy: _operation == _SettingsOperation.export,
                     onTap: available ? _export : null,
                   ),
                   _SettingAction(
                     icon: Icons.content_paste_go_rounded,
-                    label: '导入资料库',
+                    label: '从迁移码导入',
+                    detail: '缺少的歌曲会重新下载',
                     busy: _operation == _SettingsOperation.import,
                     onTap: available ? _import : null,
                   ),
                   if (LocalSongs.supported)
                     _SettingAction(
                       icon: Icons.audio_file_outlined,
-                      label: '导入本地歌曲',
+                      label: '导入本地音频',
                       busy: _operation == _SettingsOperation.local,
                       onTap: available ? _importLocal : null,
                     ),

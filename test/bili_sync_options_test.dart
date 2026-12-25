@@ -34,7 +34,7 @@ void main() {
     await tester.tap(find.text('打开账号'));
     await pumpUntil(tester, () => find.text('导入 B 站收藏夹').evaluate().isNotEmpty);
     await settle(tester);
-    expect(find.text('备份下载记录到 B 站'), findsOneWidget);
+    expect(find.text('同步下载记录到 B 站'), findsOneWidget);
     expect(find.textContaining('「BiliBeats 下载」收藏夹'), findsOneWidget);
     await tester.tap(find.text('导入 B 站收藏夹'));
     await pumpUntil(tester, () => find.text('夜里听').evaluate().isNotEmpty);

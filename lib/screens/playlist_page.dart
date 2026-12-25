@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,9 @@ import '../app/playback_actions.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
 import '../services/database_service.dart';
+import '../services/download_manager.dart';
+import '../services/import_download_queue.dart';
+import '../services/local_search.dart';
 import '../state/library_controller.dart';
 import '../theme/app_theme.dart';
 import '../theme/haptics.dart';
@@ -17,6 +21,7 @@ import '../widgets/docked_player.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/sheet.dart';
 import '../widgets/song_tile.dart';
+import '../widgets/track_download_button.dart';
 import '../widgets/track_sheet.dart';
 
 /// A playlist (or 收藏) as a full page.
@@ -42,6 +47,10 @@ class PlaylistPage extends StatefulWidget {
 
 class _PlaylistPageState extends State<PlaylistPage> {
   LibraryController get _library => AppServices.instance.library;
+  final _downloads = DownloadManager.instance;
+  late final _changes =
+      Listenable.merge([_library, ImportDownloadQueue.status]);
+  StreamSubscription<void>? _downloadChanges;
 
   bool _editing = false;
   final Set<String> _selected = {};
@@ -50,6 +59,22 @@ class _PlaylistPageState extends State<PlaylistPage> {
   /// row must leave the tree immediately.
   final Set<String> _removing = {};
   bool _poppingMissing = false;
+  bool _queueing = false;
+  bool _removingSelected = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _downloadChanges = _downloads.taskChanges.listen((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    unawaited(_downloadChanges?.cancel());
+    super.dispose();
+  }
 
   Playlist? get _playlist {
     for (final p in _library.playlists) {
@@ -63,7 +88,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: _library,
+      listenable: _changes,
       builder: (context, _) {
         final playlist = _playlist;
         if (playlist == null) {
@@ -97,6 +122,31 @@ class _PlaylistPageState extends State<PlaylistPage> {
             if (!_removing.contains(t.id)) t,
         ];
         final playable = _library.playableOf(tracks);
+        final pending = ImportDownloadQueue.pendingIds;
+        final failed = {
+          for (final track in ImportDownloadQueue.failedTracks) track.id
+        };
+        final paused = ImportDownloadQueue.status.value.paused;
+        final missing = [
+          for (final track in tracks)
+            if (!track.isLocal &&
+                !_library.isDownloaded(track.id) &&
+                !_downloads.isDownloading(track.id) &&
+                !pending.contains(track.id))
+              track,
+        ];
+        final waiting = tracks.any((track) =>
+            pending.contains(track.id) && !failed.contains(track.id));
+        final canResume = paused && waiting;
+        final downloadLabel = _queueing
+            ? '正在加入下载队列…'
+            : canResume
+                ? '继续下载'
+                : missing.isNotEmpty
+                    ? missing.length == tracks.length
+                        ? '下载全部'
+                        : '下载剩余 ${missing.length} 首'
+                    : null;
         final cover = playlist.coverUrl;
 
         return PopScope(
@@ -133,6 +183,12 @@ class _PlaylistPageState extends State<PlaylistPage> {
                               playable: playable,
                               count: tracks.length,
                               showActions: !_editing,
+                              downloadLabel: downloadLabel,
+                              onDownload: _queueing
+                                  ? null
+                                  : canResume
+                                      ? () => _queueDownloads(null)
+                                      : () => _queueDownloads(missing),
                             ),
                           ),
                           if (tracks.isEmpty)
@@ -151,7 +207,8 @@ class _PlaylistPageState extends State<PlaylistPage> {
                               ),
                             )
                           else
-                            _list(playlist, tracks, playable),
+                            _list(playlist, tracks, playable, pending, failed,
+                                paused),
                           const SliverToBoxAdapter(child: SizedBox(height: 24)),
                         ],
                       ),
@@ -267,7 +324,14 @@ class _PlaylistPageState extends State<PlaylistPage> {
     );
   }
 
-  Widget _list(Playlist playlist, List<Track> tracks, List<Track> playable) {
+  Widget _list(
+    Playlist playlist,
+    List<Track> tracks,
+    List<Track> playable,
+    Set<String> pending,
+    Set<String> failed,
+    bool paused,
+  ) {
     if (_editing) {
       final order = [for (final track in tracks) track.id];
       return SliverPadding(
@@ -326,6 +390,31 @@ class _PlaylistPageState extends State<PlaylistPage> {
         itemCount: tracks.length,
         itemBuilder: (context, index) {
           final track = tracks[index];
+          final task = _downloads.taskFor(track.id);
+          final downloaded = _library.isDownloaded(track.id);
+          final queued = pending.contains(track.id);
+          String? detail;
+          Widget? trailing;
+          if (!downloaded) {
+            if (task != null) {
+              detail = task.retrying ? '连接中断，正在重试' : '下载中';
+              trailing = TrackDownloadButton(track: track, size: 22);
+            } else if (failed.contains(track.id) ||
+                _downloads.isFailed(track.id)) {
+              detail = '下载失败';
+              trailing = IconButton(
+                tooltip: '重试下载',
+                icon: const Icon(Icons.refresh_rounded),
+                onPressed: () => _retryDownload(track.id),
+              );
+            } else if (queued) {
+              detail = paused ? '下载已暂停' : '等待下载';
+              trailing = const SizedBox.square(
+                dimension: 48,
+                child: Icon(Icons.schedule_rounded, color: AppColors.textFaint),
+              );
+            }
+          }
           return Dismissible(
             key: ValueKey('dismiss-${track.id}'),
             direction: DismissDirection.endToStart,
@@ -343,6 +432,8 @@ class _PlaylistPageState extends State<PlaylistPage> {
             child: SongTile(
               track: track,
               queue: playable,
+              detail: detail,
+              trailing: trailing,
               onTap: () => openTrack(context, track, queue: playable),
             ),
           );
@@ -357,6 +448,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
         if (_selected.contains(t.id)) t,
     ];
     final none = selectedTracks.isEmpty;
+    final unavailable = none || _removingSelected;
     return SafeArea(
       top: false,
       child: Container(
@@ -369,7 +461,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
           children: [
             Expanded(
               child: TextButton.icon(
-                onPressed: none
+                onPressed: unavailable
                     ? null
                     : () async {
                         final added =
@@ -383,7 +475,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
             Expanded(
               child: TextButton.icon(
                 style: TextButton.styleFrom(foregroundColor: AppColors.danger),
-                onPressed: none ? null : () => _removeSelected(playlist),
+                onPressed: unavailable ? null : () => _removeSelected(playlist),
                 icon: const Icon(Icons.remove_circle_outline_rounded),
                 label: Text(none ? '移出' : '移出 ${selectedTracks.length} 首'),
               ),
@@ -404,6 +496,39 @@ class _PlaylistPageState extends State<PlaylistPage> {
       _editing = !_editing;
       _selected.clear();
     });
+  }
+
+  Future<void> _queueDownloads(List<Track>? tracks) async {
+    if (_queueing) return;
+    setState(() => _queueing = true);
+    try {
+      if (tracks == null) {
+        await ImportDownloadQueue.continueDownloads();
+      } else {
+        final added = await ImportDownloadQueue.enqueueDownloads(tracks);
+        if (mounted && added > 0) {
+          showAppToast(context, message: '$added 首已加入下载队列');
+        }
+      }
+    } catch (error) {
+      debugPrint('Playlist download queue failed: $error');
+      if (mounted) showAppToast(context, message: '无法加入下载队列，请重试');
+    } finally {
+      if (mounted) setState(() => _queueing = false);
+    }
+  }
+
+  Future<void> _retryDownload(String id) async {
+    try {
+      if (ImportDownloadQueue.contains(id)) {
+        await ImportDownloadQueue.retryTrack(id);
+      } else {
+        _downloads.retryDownload(id);
+      }
+    } catch (error) {
+      debugPrint('Playlist download retry failed: $error');
+      if (mounted) showAppToast(context, message: '无法重试下载');
+    }
   }
 
   Future<void> _reorder(
@@ -457,13 +582,36 @@ class _PlaylistPageState extends State<PlaylistPage> {
   }
 
   Future<void> _removeSelected(Playlist playlist) async {
-    final ids = _selected.toList();
-    await DatabaseService.removeTracksFromPlaylist(playlist.id, ids);
-    if (!mounted) return;
-    setState(() {
-      _selected.clear();
-      _editing = false;
-    });
+    if (_removingSelected) return;
+    final selected = [
+      for (final (index, track) in playlist.tracks.indexed)
+        if (_selected.contains(track.id)) (track: track, index: index),
+    ];
+    if (selected.isEmpty) return;
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _removingSelected = true);
+    try {
+      await DatabaseService.removeTracksFromPlaylist(
+          playlist.id, [for (final item in selected) item.track.id]);
+      if (!mounted) return;
+      setState(() {
+        _selected.clear();
+        _editing = false;
+      });
+      showAppSnackBar(
+        messenger,
+        message: '已从「${playlist.name}」移出 ${selected.length} 首',
+        duration: const Duration(seconds: 4),
+        actionLabel: '撤销',
+        onAction: () =>
+            DatabaseService.restorePlaylistTracks(playlist.id, selected),
+      );
+    } catch (error) {
+      debugPrint('Playlist removal failed: $error');
+      if (mounted) showAppToast(context, message: '无法移出所选歌曲，请重试');
+    } finally {
+      if (mounted) setState(() => _removingSelected = false);
+    }
   }
 
   Future<void> _addSongs(Playlist playlist) async {
@@ -534,6 +682,19 @@ class _SongPicker extends StatefulWidget {
 
 class _SongPickerState extends State<_SongPicker> {
   final Set<String> _selected = {};
+  String _query = '';
+  late List<Track> _matches = widget.tracks;
+
+  void _filter(String input) {
+    final query = input.trim();
+    if (query == _query) return;
+    setState(() {
+      _query = query;
+      _matches = query.isEmpty
+          ? widget.tracks
+          : LocalSearch.search(widget.tracks, query);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -558,35 +719,51 @@ class _SongPickerState extends State<_SongPicker> {
             ),
           ),
         ),
-        Expanded(
-          child: ListView.builder(
-            padding: const EdgeInsets.fromLTRB(16, 0, 8, 16),
-            itemExtent: SongTile.extentOf(context),
-            itemCount: widget.tracks.length,
-            itemBuilder: (context, index) {
-              final track = widget.tracks[index];
-              final checked = _selected.contains(track.id);
-              return SongTile(
-                track: track,
-                showActions: false,
-                checked: checked,
-                onTap: () => setState(() {
-                  checked
-                      ? _selected.remove(track.id)
-                      : _selected.add(track.id);
-                }),
-                trailing: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Icon(
-                    checked
-                        ? Icons.check_circle_rounded
-                        : Icons.radio_button_unchecked_rounded,
-                    color: checked ? AppColors.accent : AppColors.white24,
-                  ),
-                ),
-              );
-            },
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+          child: TextField(
+            onChanged: _filter,
+            decoration: const InputDecoration(
+              hintText: '搜索歌名或歌手',
+              prefixIcon: Icon(Icons.search_rounded),
+            ),
           ),
+        ),
+        Expanded(
+          child: _matches.isEmpty
+              ? const EmptyState(
+                  icon: Icons.search_off_rounded, title: '没有匹配的歌曲')
+              : ListView.builder(
+                  key: ValueKey(_query),
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: const EdgeInsets.fromLTRB(16, 0, 8, 16),
+                  itemExtent: SongTile.extentOf(context),
+                  itemCount: _matches.length,
+                  itemBuilder: (context, index) {
+                    final track = _matches[index];
+                    final checked = _selected.contains(track.id);
+                    return SongTile(
+                      track: track,
+                      showActions: false,
+                      checked: checked,
+                      onTap: () => setState(() {
+                        checked
+                            ? _selected.remove(track.id)
+                            : _selected.add(track.id);
+                      }),
+                      trailing: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Icon(
+                          checked
+                              ? Icons.check_circle_rounded
+                              : Icons.radio_button_unchecked_rounded,
+                          color: checked ? AppColors.accent : AppColors.white24,
+                        ),
+                      ),
+                    );
+                  },
+                ),
         ),
       ],
     );

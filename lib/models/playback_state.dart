@@ -4,6 +4,8 @@ import 'track.dart';
 
 enum LoopMode { off, all, one }
 
+enum QueueAddResult { added, alreadyQueued, unavailable, queueChanged }
+
 /// Sleep-timer mode. Duration counts down regardless of track changes;
 /// end-of-track pauses when the current track finishes.
 enum SleepTimerMode { off, endOfTrack, duration }
@@ -52,6 +54,13 @@ class PlaybackQueueSnapshot {
     required this.loopMode,
   }) : tracks = List<Track>.unmodifiable(tracks);
 
+  const PlaybackQueueSnapshot._(
+      this.tracks, this.currentIndex, this.isShuffle, this.loopMode);
+
+  /// A playback update can reuse the immutable track list.
+  PlaybackQueueSnapshot withPlayback(int index, bool shuffle, LoopMode mode) =>
+      PlaybackQueueSnapshot._(tracks, index, shuffle, mode);
+
   static final empty = PlaybackQueueSnapshot(
     tracks: const [],
     currentIndex: -1,
@@ -79,6 +88,7 @@ class PlaybackQueueSnapshot {
 class PlaybackSession {
   /// Queue in its natural (unshuffled) order.
   final List<String> trackIds;
+  final List<String> shuffledTrackIds;
   final String? currentId;
   final Duration position;
   final bool shuffle;
@@ -86,6 +96,7 @@ class PlaybackSession {
 
   const PlaybackSession({
     required this.trackIds,
+    this.shuffledTrackIds = const [],
     required this.currentId,
     required this.position,
     required this.shuffle,
@@ -94,6 +105,7 @@ class PlaybackSession {
 
   Map<String, dynamic> toMap() => {
         'trackIds': trackIds,
+        if (shuffledTrackIds.isNotEmpty) 'shuffledTrackIds': shuffledTrackIds,
         'currentId': currentId,
         'positionMs': position.inMilliseconds,
         'shuffle': shuffle,
@@ -104,6 +116,7 @@ class PlaybackSession {
     if (raw is! Map) return null;
     final ids = raw['trackIds'];
     if (ids is! List) return null;
+    final shuffled = raw['shuffledTrackIds'];
     final loopName = raw['loop'];
     final positionMs = raw['positionMs'];
     final ms =
@@ -113,6 +126,8 @@ class PlaybackSession {
         for (final id in ids)
           if (id is String && id.isNotEmpty) id
       ],
+      shuffledTrackIds:
+          shuffled is List ? shuffled.whereType<String>().toList() : const [],
       currentId: raw['currentId'] is String ? raw['currentId'] as String : null,
       position: Duration(milliseconds: ms < 0 ? 0 : ms),
       shuffle: raw['shuffle'] == true,

@@ -252,7 +252,7 @@ void main({bool accountOnly = false}) {
       await shot(tester, 'quality_upgrade');
       Navigator.of(tester.element(find.text('音质升级').last)).pop();
       await settle(tester);
-      final backup = find.text('资料库备份');
+      final backup = find.text('文件备份与恢复');
       if (backup.evaluate().isNotEmpty) {
         await tester.tap(backup);
         await shot(tester, 'library_backup');

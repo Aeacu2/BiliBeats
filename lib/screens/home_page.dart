@@ -8,12 +8,16 @@ import '../app/playback_actions.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
 import '../services/background_protection.dart';
+import '../services/local_songs.dart';
 import '../state/library_controller.dart';
 import '../theme/app_theme.dart';
 import '../theme/haptics.dart';
 import '../theme/motion.dart';
+import '../utils/snack.dart';
+import '../widgets/bili_account_sheet.dart';
 import '../widgets/cached_cover_image.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/import_local_songs.dart';
 import '../widgets/sheet.dart';
 import '../widgets/song_tile.dart';
 import 'artist_page.dart';
@@ -57,6 +61,7 @@ class _HomePageState extends State<HomePage>
 
   /// Android only: shown until background protection is on or dismissed.
   bool _showProtectionHint = false;
+  bool _importing = false;
 
   @override
   void initState() {
@@ -88,6 +93,19 @@ class _HomePageState extends State<HomePage>
       _lensFade.value = 1.0;
     } else {
       _lensFade.forward(from: 0.0);
+    }
+  }
+
+  Future<void> _importLocal() async {
+    if (_importing) return;
+    setState(() => _importing = true);
+    try {
+      await importLocalSongs(context);
+    } catch (error) {
+      debugPrint('Local audio import failed: $error');
+      if (mounted) showAppToast(context, message: '无法导入音频文件，请重试');
+    } finally {
+      if (mounted) setState(() => _importing = false);
     }
   }
 
@@ -152,10 +170,21 @@ class _HomePageState extends State<HomePage>
               child: EmptyState(
                 icon: Icons.library_music_outlined,
                 title: '还没有歌曲',
-                action: TextButton(
-                  onPressed: widget.onSearch,
-                  child: const Text('搜索并下载',
-                      style: TextStyle(color: AppColors.accent)),
+                action: Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  children: [
+                    TextButton(
+                      onPressed: widget.onSearch,
+                      child: const Text('搜索 B 站',
+                          style: TextStyle(color: AppColors.accent)),
+                    ),
+                    if (LocalSongs.supported)
+                      TextButton(
+                        onPressed: _importing ? null : _importLocal,
+                        child: Text(_importing ? '正在导入…' : '导入本地音频'),
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -188,6 +217,19 @@ class _HomePageState extends State<HomePage>
         final playlists = _library.playlists;
         final createAt = playlists.isEmpty ? 0 : 1;
         return [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.playlist_add_rounded),
+                  label: const Text('导入 B 站收藏夹'),
+                  onPressed: () => BiliAccountSheet.importFavorites(context),
+                ),
+              ),
+            ),
+          ),
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
             sliver: _collectionGrid(
@@ -545,43 +587,51 @@ class _RecentRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final count = tracks.length > 12 ? 12 : tracks.length;
-    return Semantics(
-      container: true,
-      label: '最近播放',
-      child: SizedBox(
-        height: _size + 24 + MediaQuery.textScalerOf(context).scale(13) * 1.3,
-        child: ListView.separated(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-          scrollDirection: Axis.horizontal,
-          itemCount: count,
-          separatorBuilder: (_, __) => const SizedBox(width: 12),
-          itemBuilder: (context, index) {
-            final track = tracks[index];
-            return SizedBox(
-              width: _size,
-              child: _MediaCard(
-                onTap: () => openTrack(context, track),
-                artwork: CachedCoverImage(
-                  url: track.coverUrl,
-                  width: _size,
-                  height: _size,
-                ),
-                labels: [
-                  Text(
-                    track.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.caption.copyWith(
-                      fontSize: 13,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+          child: Semantics(
+            header: true,
+            child: const Text('最近播放', style: AppTypography.section),
+          ),
         ),
-      ),
+        SizedBox(
+          height: _size + 24 + MediaQuery.textScalerOf(context).scale(13) * 1.3,
+          child: ListView.separated(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+            scrollDirection: Axis.horizontal,
+            itemCount: count,
+            separatorBuilder: (_, __) => const SizedBox(width: 12),
+            itemBuilder: (context, index) {
+              final track = tracks[index];
+              return SizedBox(
+                width: _size,
+                child: _MediaCard(
+                  onTap: () => openTrack(context, track),
+                  artwork: CachedCoverImage(
+                    url: track.coverUrl,
+                    width: _size,
+                    height: _size,
+                  ),
+                  labels: [
+                    Text(
+                      track.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.caption.copyWith(
+                        fontSize: 13,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }

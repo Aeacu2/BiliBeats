@@ -19,6 +19,7 @@ class FakeAudioPlayer implements ja.AudioPlayer {
   int? _index;
   bool _shuffle = false;
   List<int> _shuffleIndices = [];
+  ja.ShuffleOrder _shuffleOrder = ja.DefaultShuffleOrder();
   ja.LoopMode _loop = ja.LoopMode.off;
   bool _playing = false;
   ja.ProcessingState _processing = ja.ProcessingState.idle;
@@ -106,13 +107,8 @@ class FakeAudioPlayer implements ja.AudioPlayer {
     _playingEvents.add(playing);
   }
 
-  List<int> _shuffledWithFirst(int? first) {
-    final rest = [
-      for (var i = _children.length - 1; i >= 0; i--)
-        if (i != first) i,
-    ];
-    return [if (first != null) first, ...rest];
-  }
+  void _updateShuffleIndices() =>
+      _shuffleIndices = List.of(_shuffleOrder.indices);
 
   // ---------------------------------------------------------------------------
   // AudioPlayer surface used by the handler
@@ -195,7 +191,11 @@ class FakeAudioPlayer implements ja.AudioPlayer {
       _emitSequence();
       throw ja.PlayerException(1, 'fake source failure', initialIndex);
     }
-    _shuffleIndices = _shuffledWithFirst(_index);
+    _shuffleOrder = shuffleOrder ?? ja.DefaultShuffleOrder();
+    _shuffleOrder.clear();
+    _shuffleOrder.insert(0, _children.length);
+    _shuffleOrder.shuffle(initialIndex: _index);
+    _updateShuffleIndices();
     positionValue = initialPosition ?? Duration.zero;
     _processing = ja.ProcessingState.ready;
     _processingEvents.add(_processing);
@@ -262,17 +262,37 @@ class FakeAudioPlayer implements ja.AudioPlayer {
 
   @override
   Future<void> shuffle() async {
-    _shuffleIndices = _shuffledWithFirst(_index);
+    _shuffleOrder.shuffle(initialIndex: _index);
+    _updateShuffleIndices();
+    _emitSequence();
+  }
+
+  @override
+  Future<void> insertAudioSource(int index, ja.AudioSource source) async {
+    final current = _index;
+    _children.insert(index, source as ja.IndexedAudioSource);
+    _shuffleOrder.insert(index, 1);
+    _updateShuffleIndices();
+    if (current != null && index <= current) _index = current + 1;
+    _emitSequence();
+  }
+
+  @override
+  Future<void> moveAudioSource(int currentIndex, int newIndex) async {
+    final current = _index == null ? null : _children[_index!];
+    _children.insert(newIndex, _children.removeAt(currentIndex));
+    _shuffleOrder.removeRange(currentIndex, currentIndex + 1);
+    _shuffleOrder.insert(newIndex, 1);
+    _updateShuffleIndices();
+    if (current != null) _index = _children.indexOf(current);
     _emitSequence();
   }
 
   @override
   Future<void> removeAudioSourceAt(int index) async {
     _children.removeAt(index);
-    _shuffleIndices = [
-      for (final i in _shuffleIndices)
-        if (i != index) i > index ? i - 1 : i,
-    ];
+    _shuffleOrder.removeRange(index, index + 1);
+    _updateShuffleIndices();
     final current = _index;
     if (_children.isEmpty) {
       _index = null;

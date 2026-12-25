@@ -175,11 +175,12 @@ class AudioFilesProvider : DocumentsProvider() {
         if (read < 0) return "m4a" to "audio/mp4"
         fun at(offset: Int, text: String) = read >= offset + text.length &&
             String(head, offset, text.length, Charsets.ISO_8859_1) == text
+        val syncFrame = read >= 2 && head[0] == 0xFF.toByte()
         val kind = when {
             at(4, "ftyp") -> "m4a" to "audio/mp4"
+            syncFrame && (head[1].toInt() and 0xF6) == 0xF0 -> "aac" to "audio/aac"
             at(0, "ID3") ||
-                (read >= 2 && head[0] == 0xFF.toByte() &&
-                    (head[1].toInt() and 0xE0) == 0xE0) -> "mp3" to "audio/mpeg"
+                (syncFrame && (head[1].toInt() and 0xE0) == 0xE0) -> "mp3" to "audio/mpeg"
             at(0, "fLaC") -> "flac" to "audio/flac"
             at(0, "OggS") -> "ogg" to "audio/ogg"
             at(0, "RIFF") && at(8, "WAVE") -> "wav" to "audio/wav"
@@ -275,7 +276,8 @@ class AudioFilesProvider : DocumentsProvider() {
             val song = songRows().firstOrNull { it.id == id } ?: run {
                 val length = file.length()
                 val modified = file.lastModified()
-                SongRow(id, "$id.m4a", kindOf(id, file, modified, length).second, length, modified)
+                val (extension, mimeType) = kindOf(id, file, modified, length)
+                SongRow(id, "$id.$extension", mimeType, length, modified)
             }
             addSong(cursor, song)
         }

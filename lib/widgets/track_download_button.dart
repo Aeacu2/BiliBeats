@@ -72,7 +72,7 @@ class _TrackDownloadButtonState extends State<TrackDownloadButton> {
         : glyph;
 
     return Tooltip(
-      message: progress == null ? '下载' : '下载中',
+      message: progress == null ? '下载供离线播放' : '下载中',
       child: Material(
         type: MaterialType.transparency,
         child: InkWell(
