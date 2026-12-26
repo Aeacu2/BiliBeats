@@ -45,9 +45,11 @@ void main() {
     await DatabaseService.saveDownloadedTrack(first);
     await DatabaseService.saveDownloadedTrack(second);
     var created = false;
+    var folderRequests = 0;
     final posts = <Map<String, String>>[];
     BilibiliSdk.requestWith = (url, {cookies}) async {
       if (url.contains('list-all')) {
+        folderRequests++;
         return jsonEncode({
           'code': 0,
           'data': {
@@ -83,8 +85,8 @@ void main() {
       }
       return jsonEncode({'code': 0});
     };
-    expect(await DownloadFavorites.enable(account), 123);
-    await DownloadFavorites.sync(account);
+    await DownloadFavorites.sync(account, enableIfNeeded: true);
+    expect(folderRequests, 1);
     expect(posts, hasLength(2));
     expect(posts.first['privacy'], '1');
     expect(posts.last['rid'], '777');
@@ -102,5 +104,35 @@ void main() {
     expect(posts.last['add_media_ids'], '');
     expect(posts.last['del_media_ids'], '123');
     expect(posts.last['rid'], '777');
+  });
+
+  test('a failed video lookup fails sync so it can be retried', () async {
+    const track = Track(
+        id: 'BV1abcdefgh2_p1',
+        bvid: 'BV1abcdefgh2',
+        cid: 1,
+        title: 'Retry',
+        rawTitle: 'Retry',
+        uploader: 'up',
+        coverUrl: '',
+        duration: 1);
+    await DatabaseService.saveDownloadedTrack(track);
+    BilibiliSdk.requestWith = (url, {cookies}) async {
+      if (!url.contains('list-all')) return null;
+      return jsonEncode({
+        'code': 0,
+        'data': {
+          'list': [
+            {
+              'id': 123,
+              'title': DownloadFavorites.folderName,
+              'media_count': 0,
+            },
+          ],
+        },
+      });
+    };
+    await expectLater(DownloadFavorites.sync(account, enableIfNeeded: true),
+        throwsA(isA<BiliApiException>()));
   });
 }

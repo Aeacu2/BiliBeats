@@ -58,7 +58,7 @@ class DownloadFavorites {
   }) async {
     final existing = await Prefs.get(_key(account.mid));
     if (!createIfMissing && existing is! int) return null;
-    final folders = await BilibiliSdk.favoriteFolders(account.mid);
+    final folders = await BilibiliSdk.favoriteFolders(account);
     if (folders == null) throw const BiliApiException('无法读取收藏夹');
     if (existing is int) {
       for (final f in folders) {
@@ -87,8 +87,9 @@ class DownloadFavorites {
     return (id: id, count: count);
   }
 
-  static Future<void> sync(BiliAccount account) =>
-      _serialize(account, () => _sync(account));
+  static Future<void> sync(BiliAccount account,
+          {bool enableIfNeeded = false}) =>
+      _serialize(account, () => _sync(account, enableIfNeeded: enableIfNeeded));
 
   static Future<T> _serialize<T>(
       BiliAccount account, Future<T> Function() operation) async {
@@ -115,17 +116,6 @@ class DownloadFavorites {
     }
   }
 
-  static const Set<int> _nonSkippableCodes = {
-    -352,
-    -412,
-    412,
-    -500,
-    -503,
-    -509,
-    -799,
-    -101,
-  };
-
   static const Set<int> _unavailableCodes = {
     -404,
     62002,
@@ -134,16 +124,10 @@ class DownloadFavorites {
     10003,
   };
 
-  static bool _isUnavailableVideo(BiliApiException e) {
-    final code = e.code;
-    if (code != null && _nonSkippableCodes.contains(code)) return false;
-    return (code != null && _unavailableCodes.contains(code)) ||
-        e.message == '无法读取视频信息' ||
-        e.message.contains('-404');
-  }
-
-  static Future<void> _sync(BiliAccount account) async {
-    final folder = await _resolveFolder(account, createIfMissing: false);
+  static Future<void> _sync(BiliAccount account,
+      {required bool enableIfNeeded}) async {
+    final folder =
+        await _resolveFolder(account, createIfMissing: enableIfNeeded);
     if (folder == null) return;
     final present = <String>{};
     if (folder.count > 0) {
@@ -170,7 +154,7 @@ class DownloadFavorites {
         if (!identical(BiliAccountStore.current.value, account)) {
           throw const BiliApiException('账号已更改');
         }
-        if (!_isUnavailableVideo(e)) rethrow;
+        if (!_unavailableCodes.contains(e.code)) rethrow;
         skipped++;
         debugPrint('DownloadFavorites: skipped unavailable $bvid ($e)');
         continue;

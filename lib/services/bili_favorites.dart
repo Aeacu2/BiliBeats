@@ -21,6 +21,7 @@ class FavoriteScan {
   bool complete = false;
   bool cancelled = false;
 
+  int get trackCount => _tracks.length;
   List<Track> get tracks => List.unmodifiable(_tracks);
 
   Future<void> read({void Function()? onProgress}) async {
@@ -32,7 +33,8 @@ class FavoriteScan {
       if (!identical(BiliAccountStore.current.value, account)) {
         throw const BiliApiException('账号已更改，请重新打开收藏夹');
       }
-      final page = await BilibiliSdk.favoritePage(folderId, _page);
+      final page =
+          await BilibiliSdk.favoritePage(folderId, _page, account: account);
       if (cancelled) return;
       if (!identical(BiliAccountStore.current.value, account)) {
         throw const BiliApiException('账号已更改，请重新打开收藏夹');
@@ -72,8 +74,14 @@ class BiliFavorites {
 
   static String _key(int mid, int folderId) => '$mid/$folderId';
 
-  static Future<bool> isLinked(int mid, int folderId) async =>
-      (await _sources()).containsKey(_key(mid, folderId));
+  static Future<Set<int>> linkedFolders(
+      int mid, Iterable<int> folderIds) async {
+    final sources = await _sources();
+    return {
+      for (final id in folderIds)
+        if (sources.containsKey(_key(mid, id))) id,
+    };
+  }
 
   static Future<bool> usesRecommendations(int mid, int folderId) async {
     final source = (await _sources())[_key(mid, folderId)];

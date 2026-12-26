@@ -184,6 +184,41 @@ void main() {
   });
 
   group('keyword search fallback', () {
+    test('superseded pagination does not start another endpoint request',
+        () async {
+      var cancelled = false;
+      final pageStarted = Completer<void>();
+      final pageResponse = Completer<String>();
+      final pages = <int>[];
+      BilibiliSdk.requestWith = (url, {cookies}) async {
+        final uri = Uri.parse(url);
+        final page = int.parse(uri.queryParameters['page']!);
+        pages.add(page);
+        expect(uri.path, endsWith('/wbi/search/type'));
+        if (page == 1) {
+          return jsonEncode({
+            'code': 0,
+            'data': {
+              'result': [
+                {'bvid': 'first-result', 'title': 'First result'},
+              ],
+            },
+          });
+        }
+        pageStarted.complete();
+        return pageResponse.future;
+      };
+      addTearDown(() => BilibiliSdk.requestWith = null);
+      final first = await BilibiliSdk.startSearch('superseded',
+          isCancelled: () => cancelled);
+      final pending = first.next!(2);
+      await pageStarted.future;
+      cancelled = true;
+      pageResponse.complete('{"code":-500}');
+      expect((await pending).tracks, isEmpty);
+      expect(pages, [1, 2]);
+    });
+
     test('general search supplies and pages music when video APIs fail',
         () async {
       final paths = <String>[];

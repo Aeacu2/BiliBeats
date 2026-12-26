@@ -4,9 +4,9 @@ import 'package:bilibeats/services/recommendation_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Track t(String bvid, String title, String uploader,
-        {int duration = 240, bool named = false}) =>
+        {int page = 1, int duration = 240, bool named = false}) =>
     Track(
-      id: '${bvid}_p1',
+      id: '${bvid}_p$page',
       bvid: bvid,
       cid: 1,
       title: title,
@@ -58,6 +58,20 @@ void main() {
       final second = profile.seedsFor(2).map((s) => s.bvid).toSet();
       expect(first.intersection(second), isEmpty);
       expect(profile.seedsFor(3), isEmpty);
+    });
+
+    test('a multi-part video seeds recommendations only once', () {
+      final favourite = t('BValbum', '歌二', 'UP', page: 2);
+      final other = t('BVother', '歌三', 'UP');
+      final profile = TasteProfile.build(
+        favourites: [favourite],
+        history: [t('BValbum', '歌一', 'UP'), other],
+        searches: [],
+      );
+
+      expect(profile.seedsFor(1, perPage: 1), [favourite]);
+      expect(profile.seedsFor(2, perPage: 1), [other]);
+      expect(profile.seedsFor(3, perPage: 1), isEmpty);
     });
 
     test('music watched on Bilibili seeds without excluding it forever', () {
@@ -147,8 +161,9 @@ void main() {
         t('BV3', '歌三', 'C', named: true),
         t('BV4', '歌四', 'C', named: true),
         t('BV5', '歌五', 'C', named: true),
+        t('BV6', '歌五', 'D', named: true),
       ]);
-      expect(out.map((x) => x.bvid), ['BV1', 'BV3', 'BV4']);
+      expect(out.map((x) => x.bvid), ['BV1', 'BV3', 'BV4', 'BV6']);
     });
 
     test('skips what is already on screen', () {

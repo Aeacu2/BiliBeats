@@ -291,6 +291,40 @@ void main() {
         pausedAt);
   });
 
+  testWidgets('a finished karaoke line stops scheduling frames until a seek',
+      (tester) async {
+    final position = ValueNotifier(const Duration(milliseconds: 1600));
+    final playing = ValueNotifier(true);
+    addTearDown(position.dispose);
+    addTearDown(playing.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: KaraokeText(
+          text: 'Test',
+          words: const [LyricWord(start: 1, end: 2, text: 'Test')],
+          position: position,
+          playing: playing,
+        ),
+      ),
+    ));
+    final state = tester.state<KaraokeTextState>(find.byType(KaraokeText));
+
+    position.value = const Duration(milliseconds: 2100);
+    await tester.pump();
+    expect(state.now.value, 2);
+    expect(tester.binding.transientCallbackCount, 0);
+
+    position.value = const Duration(seconds: 8);
+    expect(state.now.value, 2);
+    expect(tester.binding.transientCallbackCount, 0);
+
+    position.value = const Duration(milliseconds: 1600);
+    expect(state.now.value, 1.6);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(state.now.value, greaterThan(1.6));
+  });
+
   testWidgets('a distant seek follows wrapped lyrics in a lazy list',
       (tester) async {
     final position = ValueNotifier(Duration.zero);

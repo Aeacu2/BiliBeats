@@ -61,8 +61,16 @@ class CachedCoverImage extends StatefulWidget {
     Directory cacheDir, {
     int maxBytes = 200 << 20,
   }) async {
+    await _trimCache(cacheDir, maxBytes: maxBytes);
+  }
+
+  static Future<Iterable<(File, FileStat)>> _trimCache(
+    Directory cacheDir, {
+    int maxBytes = 200 << 20,
+  }) async {
+    final files = <(File, FileStat)>[];
+    var removed = 0;
     try {
-      final files = <(File, FileStat)>[];
       var total = 0;
       await for (final entity in cacheDir.list()) {
         if (entity is! File) continue;
@@ -71,18 +79,20 @@ class CachedCoverImage extends StatefulWidget {
         files.add((entity, stat));
         total += stat.size;
       }
-      if (total <= maxBytes) return;
+      if (total <= maxBytes) return files;
       // By the stamp [_touch] keeps: phones mount storage without access
       // times, so `accessed` is only when the file was first written.
       files.sort((a, b) => a.$2.modified.compareTo(b.$2.modified));
       for (final (file, stat) in files) {
         if (total <= maxBytes * 3 ~/ 4) break;
         await file.delete();
+        removed++;
         total -= stat.size;
       }
     } catch (_) {
       // A cache that could not be trimmed is still a cache.
     }
+    return files.skip(removed);
   }
 
   static bool isLocalPath(String url) =>
@@ -249,6 +259,13 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         return;
       }
 
+      // Disk thumbnails can appear while the exact rendition is being
+      // downloaded, even if the network takes its full timeout to fail.
+      final alternate = _anySize(cacheDir, source).then((file) {
+        if (mounted && token == _loadToken && _file == null && file != null) {
+          setState(() => _file = file);
+        }
+      });
       final File? cached;
       final existing = _inFlight[fetchUrl];
       if (existing != null) {
@@ -271,8 +288,11 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
           unawaited(index.then((map) => map.putIfAbsent(source, () => cached!),
               onError: (_) => null));
         }
+        _settle(request, token, cached);
+      } else {
+        await alternate;
+        _settle(request, token, _file);
       }
-      _settle(request, token, cached ?? await _anySize(cacheDir, source));
     } catch (_) {
       _settle(request, token, null);
     }
@@ -293,9 +313,11 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       }
       // Trim before returning cacheDir so initial downloads/reads cannot race
       // with eviction.
-      await CachedCoverImage.trimCache(cacheDir);
+      final retained = await CachedCoverImage._trimCache(cacheDir);
       _known.clear();
-      _largest = null;
+      _largest = Future.value(_indexFiles(
+        retained.map((entry) => (entry.$1, entry.$2.size)),
+      ));
       return cacheDir;
     } catch (_) {
       // Asked again by the next cover.
@@ -320,17 +342,25 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   static Future<Map<String, File>>? _largest;
 
   static Future<Map<String, File>> _indexCache(Directory cacheDir) async {
-    final best = <String, (File, int)>{};
+    final files = <(File, int)>[];
     await for (final entity in cacheDir.list()) {
-      if (entity is! File) continue;
-      final name = entity.uri.pathSegments.last;
+      if (entity is File && entity.path.endsWith('.img')) {
+        files.add((entity, await entity.length()));
+      }
+    }
+    return _indexFiles(files);
+  }
+
+  static Map<String, File> _indexFiles(Iterable<(File, int)> files) {
+    final best = <String, (File, int)>{};
+    for (final (file, size) in files) {
+      final name = file.uri.pathSegments.last;
       // img_<32 hex>_<10 hex>.img
       if (!name.startsWith('img_') || !name.endsWith('.img')) continue;
       final cut = name.indexOf('_', 4);
       if (cut < 0) continue;
       final source = name.substring(4, cut);
-      final size = await entity.length();
-      if (size > (best[source]?.$2 ?? 0)) best[source] = (entity, size);
+      if (size > (best[source]?.$2 ?? 0)) best[source] = (file, size);
     }
     return {for (final e in best.entries) e.key: e.value.$1};
   }
@@ -410,13 +440,22 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     ImageProvider provider, {
     required bool deleteIfCached,
   }) {
-    _known.removeWhere((_, cached) => cached.path == file.path);
-    _largest = null;
-    unawaited(provider.evict().then<void>((_) {}, onError: (_) {}));
-    unawaited(FileImage(file).evict().then<void>((_) {}, onError: (_) {}));
-    if (deleteIfCached && file.path.endsWith('.img')) {
-      unawaited(file.delete().then<void>((_) {}, onError: (_) {}));
-    }
+    final request = _request;
+    final token = _loadToken;
+    if (request == null || token == null) return;
+    // errorBuilder runs while building the Image. Defer the retry until
+    // the frame is done, and keep old switcher children from clearing a
+    // cover that has since changed.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || token != _loadToken || _file != file) return;
+      _known.removeWhere((_, cached) => cached.path == file.path);
+      _largest = null;
+      unawaited(provider.evict().then<void>((_) {}, onError: (_) {}));
+      if (deleteIfCached && file.path.endsWith('.img')) {
+        unawaited(file.delete().then<void>((_) {}, onError: (_) {}));
+      }
+      _settle(request, token, null);
+    });
   }
 
   @override

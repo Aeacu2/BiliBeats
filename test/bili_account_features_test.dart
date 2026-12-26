@@ -50,6 +50,7 @@ void main() {
   });
   tearDown(() {
     BilibiliSdk.requestWith = null;
+    BilibiliSdk.postWith = null;
     RecommendationEngine.historyWith = BilibiliSdk.watchHistory;
   });
 
@@ -117,6 +118,47 @@ void main() {
     await BiliAccountStore.save(b);
     await expectLater(
         FavoriteScan(1, a).read(), throwsA(isA<BiliApiException>()));
+  });
+
+  test('a stale folder response is discarded after a new login', () async {
+    final requested = Completer<void>();
+    final response = Completer<String>();
+    BilibiliSdk.requestWith = (url, {cookies}) {
+      expect(Uri.parse(url).queryParameters['up_mid'], '${a.mid}');
+      expect(cookies, contains(a.cookies));
+      requested.complete();
+      return response.future;
+    };
+    final pending = BilibiliSdk.favoriteFolders(a);
+    await requested.future;
+    await BiliAccountStore.save(b);
+    response.complete(body({
+      'list': [
+        {'id': 55, 'title': 'Private folder', 'media_count': 1},
+      ],
+    }));
+    expect(await pending, isNull);
+    expect(await BilibiliSdk.favoriteFolders(a), isNull);
+  });
+
+  test('a stale favorite write cannot expire a renewed session', () async {
+    const account = BiliAccount(
+        cookies: 'SESSDATA=session; bili_jct=test', mid: 10, name: 'A');
+    await BiliAccountStore.save(account);
+    final requested = Completer<void>();
+    final response = Completer<String>();
+    BilibiliSdk.postWith = (url, fields, account) {
+      requested.complete();
+      return response.future;
+    };
+    final pending = BilibiliSdk.createFavoriteFolder(account, 'folder');
+    final failure = expectLater(pending, throwsA(isA<BiliApiException>()));
+    await requested.future;
+    await BiliAccountStore.save(account);
+    response.complete('{"code":-101}');
+    await failure;
+    expect(BiliAccountStore.current.value, same(account));
+    expect(BiliAccountStore.expired, isFalse);
   });
 
   Future<({int queued, String playlistId})> add(int folder,
@@ -202,7 +244,8 @@ void main() {
   test('history is opt-in per account and logout cannot reuse its cache',
       () async {
     var calls = 0;
-    RecommendationEngine.historyWith = () async {
+    RecommendationEngine.historyWith = ({account}) async {
+      expect(account, same(a));
       calls++;
       return [track('BVwatched')];
     };
@@ -221,13 +264,35 @@ void main() {
       () async {
     await BiliAccountStore.setHistoryEnabled(a, true);
     final gate = Completer<List<Track>?>();
-    RecommendationEngine.historyWith = () => gate.future;
+    RecommendationEngine.historyWith = ({account}) => gate.future;
     final pending = RecommendationEngine.accountHistory();
     await Future<void>.delayed(const Duration(milliseconds: 10));
     await BiliAccountStore.save(b);
     gate.complete([track('BVold')]);
     expect(await pending, isEmpty);
     expect(await RecommendationEngine.accountHistory(), isEmpty);
+  });
+
+  test('clearing recommendation history discards its pending response',
+      () async {
+    await BiliAccountStore.setHistoryEnabled(a, true);
+    final started = Completer<void>();
+    final response = Completer<List<Track>?>();
+    RecommendationEngine.historyWith = ({account}) {
+      started.complete();
+      return response.future;
+    };
+    final pending = RecommendationEngine.accountHistory();
+    await started.future;
+
+    RecommendationEngine.clearAccountData();
+    final refreshed = track('BVfresh');
+    RecommendationEngine.historyWith = ({account}) async => [refreshed];
+    expect(await RecommendationEngine.accountHistory(), [refreshed]);
+
+    response.complete([track('BVold')]);
+    expect(await pending, isEmpty);
+    expect(await RecommendationEngine.accountHistory(), [refreshed]);
   });
 
   test('an expired authenticated request updates account state', () async {

@@ -203,13 +203,16 @@ class StoreFiles {
 
   /// Like [save], but serializes a captured snapshot only if it still needs
   /// to be written when its turn arrives. Capture mutable data before calling.
-  static Future<void> saveSnapshot(
+  /// Returns whether the snapshot was saved.
+  static Future<bool> saveSnapshot(
       String name, Object Function() encodeSnapshot) async {
     try {
       await _writeSnapshot(name, encodeSnapshot);
+      return true;
     } catch (e) {
       debugPrint('StoreFiles: saving $name failed: $e');
       _reportSaveFailure();
+      return false;
     }
   }
 

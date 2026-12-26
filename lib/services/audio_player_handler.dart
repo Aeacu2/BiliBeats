@@ -185,7 +185,7 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
   int _autoAdvanceHolds = 0;
   bool _disposed = false;
   bool _appGainSet = false;
-  bool _normalizationSet = false;
+  bool _normalizationReady = false;
   Future<void>? _queueLock;
 
   static const Duration _idleStopAfter = Duration(minutes: 30);
@@ -529,6 +529,7 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
       final queued = _queuedBeforePlayback;
       _queuedBeforePlayback = null;
       final track = currentTrack;
+      _backfillLoudness(track);
       if (queued != null && track?.id == queued) {
         unawaited(DatabaseService.addRecentlyPlayed(track!));
       }
@@ -743,12 +744,15 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
     }
   }
 
-  /// Downloads made before loudness was recorded get theirs the first time
-  /// they play (one small request, once per track).
-  void _backfillLoudness(Track track) {
+  /// Looks up loudness for older downloads when levelling is in use.
+  void _backfillLoudness(Track? track) {
     final lookup = _loudnessLookup;
     if (_disposed ||
+        !_normalizationReady ||
+        !normalizeVolume.value ||
+        !_player.playing ||
         lookup == null ||
+        track == null ||
         track.loudness != null ||
         track.bvid.isEmpty ||
         !_loudnessRequested.add(track.id)) {
@@ -774,21 +778,29 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   Future<void> setNormalizeVolume(bool on) async {
-    _normalizationSet = true;
     if (_disposed) return;
-    if (normalizeVolume.value == on) return;
+    if (_normalizationReady && normalizeVolume.value == on) return;
+    _normalizationReady = true;
     normalizeVolume.value = on;
     _applyLoudness(nowPlaying.value);
+    _backfillLoudness(nowPlaying.value);
     await Prefs.set('normalizeVolume', on);
   }
 
   Future<void> _loadNormalizationPref() async {
-    final saved = await Prefs.get('normalizeVolume');
-    if (_disposed || _normalizationSet) return;
+    Object? saved;
+    try {
+      saved = await Prefs.get('normalizeVolume');
+    } catch (error) {
+      debugPrint('Could not read the normalization preference: $error');
+    }
+    if (_disposed || _normalizationReady) return;
+    _normalizationReady = true;
     if (saved == false && normalizeVolume.value) {
       normalizeVolume.value = false;
       _applyLoudness(nowPlaying.value);
     }
+    _backfillLoudness(nowPlaying.value);
   }
 
   // ---------------------------------------------------------------------------
@@ -1355,17 +1367,20 @@ class BiliBeatsAudioHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> play() async {
     if (_disposed) return;
+    final token = _selection;
     _resumeAfterInterruption = false;
     if (_player.audioSources.isEmpty) {
       // A media button can cold-start the service before the UI restores.
       await restoreSession();
-      if (_disposed || _player.audioSources.isEmpty) return;
+      if (_disposed || token != _selection || _player.audioSources.isEmpty) {
+        return;
+      }
     }
     if (_player.processingState == ja.ProcessingState.completed) {
       final order = _order(_player.sequenceState);
       if (order.isNotEmpty) {
         await _player.seek(_startAt(order.first), index: order.first);
-        if (_disposed) return;
+        if (_disposed || token != _selection) return;
       }
     }
     _startPlayback();

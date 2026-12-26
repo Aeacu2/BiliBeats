@@ -123,7 +123,7 @@ flutter test test/render_screens.dart --update-goldens
 歌曲识别的回归语料（真实 B 站视频的标题等信息）与模型训练数据仅保存在开发者本机，
 不随仓库发布；依赖它们的测试在缺少相应文件时自动跳过。
 
-推送至主分支或提交 PR 时，GitHub Actions 会运行静态检查、离线测试，并为三个发布平台构建混淆包。CI 固定使用 Flutter 3.47.7 和锁定的 Dart 依赖。
+推送至主分支或提交 PR 时，GitHub Actions 会运行静态检查和离线测试，通过后为三个发布平台构建混淆包。同一分支或 PR 有新提交时，CI 会取消正在运行的旧任务。CI 固定使用 Flutter 3.47.7 和锁定的 Dart 依赖。
 
 ## 发布流程
 

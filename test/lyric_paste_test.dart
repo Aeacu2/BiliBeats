@@ -105,6 +105,52 @@ void main() {
     expect(fake.nativeLoopMode.name, 'one');
   });
 
+  testWidgetsWithHttp(
+      'saving unchanged lyrics preserves their source and timing',
+      (tester) async {
+    final fake = FakeAudioPlayer();
+    late BiliBeatsAudioHandler handler;
+    await tester.runAsync(() async {
+      handler = await startPlaying(server, fake, ['lw-unchanged']);
+    });
+    final track = handler.currentTrack!;
+    await pumpPlayer(tester);
+    await settle(tester);
+    await tester.runAsync(() => AppServices.instance.lyrics.choose(
+          track,
+          const Lyrics(
+            source: 'kugou',
+            offset: 0.3,
+            lines: [
+              LyricLine(
+                time: 2,
+                text: 'first',
+                translation: 'first translation',
+                words: [LyricWord(start: 2, end: 3, text: 'first')],
+              ),
+              LyricLine(time: 5, text: 'second'),
+            ],
+          ),
+        ));
+    final original = LyricsStore.peek(track.id);
+
+    await tester.tap(find.widgetWithText(TextButton, '歌词'));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.byTooltip('歌词选项'));
+    await tester.pump(const Duration(milliseconds: 500));
+    await settle(tester);
+    await tester.tap(find.text('编辑'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LrcEditorPage), findsOneWidget);
+    await tester.tap(find.text('保存'));
+    await pumpUntil(
+        tester, () => find.byType(LrcEditorPage).evaluate().isEmpty);
+
+    expect(find.byType(LrcEditorPage), findsNothing);
+    expect(find.byType(LyricsSheet), findsOneWidget);
+    expect(LyricsStore.peek(track.id), same(original));
+  });
+
   testWidgetsWithHttp('calibrating shifts the playing song and ends on skip',
       (tester) async {
     final fake = FakeAudioPlayer();

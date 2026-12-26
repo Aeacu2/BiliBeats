@@ -94,7 +94,8 @@ class BilibiliSdk {
 
   static Future<Map> _postFavorite(
       String path, Map<String, String> fields, BiliAccount account) async {
-    if (!identical(BiliAccountStore.current.value, account)) {
+    final revision = BiliAccountStore.revision;
+    if (!_isCurrentAccount(account, revision)) {
       throw const BiliApiException('账号已更改');
     }
     final csrf = BiliAccount.cookieValue(account.cookies, 'bili_jct');
@@ -109,6 +110,11 @@ class BilibiliSdk {
       } else {
         final request = await openHttpRequest(
             _httpClient.postUrl(Uri.parse('$_baseUrl$path')), _requestTimeout);
+        if (!_isCurrentAccount(account, revision)) {
+          request.done.ignore();
+          request.abort();
+          throw const BiliApiException('账号已更改');
+        }
         request.followRedirects = false;
         request.headers.set('Referer', 'https://www.bilibili.com/');
         request.headers.set('User-Agent', kBiliUserAgent);
@@ -127,7 +133,7 @@ class BilibiliSdk {
       final result = body == null ? null : jsonDecode(body);
       if (result is Map && result['code'] == -101) {
         try {
-          await BiliAccountStore.expire(account);
+          await BiliAccountStore.expire(account, ifRevision: revision);
         } catch (e) {
           debugPrint('Failed to persist expired account state: $e');
         }
@@ -597,7 +603,7 @@ class BilibiliSdk {
   /// asked.
   static Future<List<Map>?> _playerSubtitles(
       String bvid, int cid, BiliAccount account, int revision) async {
-    final cookies = await _withAccount(account: account);
+    final cookies = await _withAccount(account);
     Future<String?> signed() async {
       try {
         final params = await WbiSigner.signParams({
@@ -677,14 +683,27 @@ class BilibiliSdk {
   // The listener's account (subtitles, favourites, history)
   // ---------------------------------------------------------------------------
 
-  /// The device fingerprint and, when logged in, the session.
-  static Future<String> _withAccount({BiliAccount? account}) async {
+  static bool _isCurrentAccount(BiliAccount? account, int revision) =>
+      revision == BiliAccountStore.revision &&
+      identical(BiliAccountStore.current.value, account);
+
+  /// The device fingerprint and the session captured by the caller.
+  static Future<String> _withAccount(BiliAccount? account) async {
     final device = await FingerprintService.getCookieString();
-    final session = account?.cookies ?? await BiliAccountStore.cookies();
+    final session = account?.cookies;
     return [
       if (device.isNotEmpty) device,
       if (session != null && session.isNotEmpty) session,
     ].join('; ');
+  }
+
+  static Future<String?> _accountGet(
+      String url, BiliAccount? account, int revision) async {
+    if (!_isCurrentAccount(account, revision)) return null;
+    final cookies = await _withAccount(account);
+    if (!_isCurrentAccount(account, revision)) return null;
+    final body = await _httpGet(url, cookies: cookies);
+    return _isCurrentAccount(account, revision) ? body : null;
   }
 
   /// Who [cookies] log in as; null when they do not (expired, logged out)
@@ -817,10 +836,11 @@ class BilibiliSdk {
   }
 
   static Future<List<({int id, String title, int count})>?> favoriteFolders(
-      int mid) async {
-    final data = _dataOf(await _httpGet(
-        '$_baseUrl/x/v3/fav/folder/created/list-all?up_mid=$mid',
-        cookies: await _withAccount()));
+      BiliAccount account) async {
+    final data = _dataOf(await _accountGet(
+        '$_baseUrl/x/v3/fav/folder/created/list-all?up_mid=${account.mid}',
+        account,
+        BiliAccountStore.revision));
     if (data is! Map) return data == null ? null : const [];
     final list = data['list'];
     if (list is! List) return const [];
@@ -838,11 +858,23 @@ class BilibiliSdk {
   /// One complete favourites page. A failed later page is never mistaken
   /// for the end of a folder; callers can retry from the same page.
   static Future<({List<Track> tracks, bool hasMore})> favoritePage(
-      int folderId, int page) async {
-    final data = _dataOf(await _httpGet(
+      int folderId, int page,
+      {BiliAccount? account}) async {
+    await BiliAccountStore.ensureLoaded();
+    account ??= BiliAccountStore.current.value;
+    return _favoritePage(folderId, page, account, BiliAccountStore.revision);
+  }
+
+  static Future<({List<Track> tracks, bool hasMore})> _favoritePage(
+      int folderId, int page, BiliAccount? account, int revision) async {
+    final data = _dataOf(await _accountGet(
         '$_baseUrl/x/v3/fav/resource/list'
         '?media_id=$folderId&pn=$page&ps=20&platform=web',
-        cookies: await _withAccount()));
+        account,
+        revision));
+    if (!_isCurrentAccount(account, revision)) {
+      throw const BiliApiException('账号已更改，请重新打开收藏夹');
+    }
     if (data is! Map) {
       throw const BiliApiException('收藏夹读取失败，请重试');
     }
@@ -861,6 +893,9 @@ class BilibiliSdk {
   }
 
   static Future<List<Track>?> favoriteTracks(int folderId, {int? max}) async {
+    await BiliAccountStore.ensureLoaded();
+    final account = BiliAccountStore.current.value;
+    final revision = BiliAccountStore.revision;
     final out = <Track>[];
     final seen = <String>{};
     const maxPages = 250;
@@ -871,7 +906,7 @@ class BilibiliSdk {
         if (page > maxPages) {
           throw const BiliApiException('收藏夹页数过多，请重试');
         }
-        final result = await favoritePage(folderId, page);
+        final result = await _favoritePage(folderId, page, account, revision);
         final before = out.length;
         for (final track in result.tracks) {
           if (seen.add(track.id)) out.add(track);
@@ -932,19 +967,25 @@ class BilibiliSdk {
   /// music zones only. Null when it could not be fetched (or nobody is
   /// logged in).
   static Future<List<Track>?> watchHistory(
-      {int max = 30, int maxPages = 4}) async {
-    if (max <= 0) return const [];
-    if (await BiliAccountStore.cookies() == null) return null;
+      {int max = 30, int maxPages = 4, BiliAccount? account}) async {
+    if (max <= 0 || maxPages <= 0) return const [];
+    final requestedRevision = BiliAccountStore.revision;
+    await BiliAccountStore.ensureLoaded();
+    final revision =
+        account == null ? BiliAccountStore.revision : requestedRevision;
+    account ??= BiliAccountStore.current.value;
+    if (account == null || !_isCurrentAccount(account, revision)) return null;
+    final cookies = await _withAccount(account);
+    if (!_isCurrentAccount(account, revision)) return null;
     final out = <Track>[];
     final seen = <String>{};
     final cursors = <String>{};
     var cursor = '';
-    final account = BiliAccountStore.current.value;
     for (var page = 0; page < maxPages && out.length < max; page++) {
       final data = _dataOf(await _httpGet(
           '$_baseUrl/x/web-interface/history/cursor?ps=30&type=archive$cursor',
-          cookies: await _withAccount()));
-      if (!identical(account, BiliAccountStore.current.value)) return null;
+          cookies: cookies));
+      if (!_isCurrentAccount(account, revision)) return null;
       if (data is! Map) return page == 0 ? null : out;
       for (final track in parseHistory(data)) {
         if (seen.add(track.id)) out.add(track);
@@ -1453,7 +1494,10 @@ class BilibiliSdk {
   static Future<BiliSearchResult> startSearch(String query,
       {bool Function()? isCancelled}) async {
     query = query.trim();
-    if (query.isEmpty) return (tracks: const <Track>[], next: null);
+    const emptyPage = (tracks: <Track>[], hasMore: false);
+    const emptyResult = (tracks: <Track>[], next: null);
+    bool cancelled() => isCancelled?.call() ?? false;
+    if (query.isEmpty || cancelled()) return emptyResult;
 
     // A BV number or a link never goes through the keyword search: asking for
     // something by id means you want exactly it, whatever zone it lives in.
@@ -1462,6 +1506,7 @@ class BilibiliSdk {
     final directId = extractBvOrAvId(query);
     if (directId != null) {
       final direct = await fetchVideoInfo(directId);
+      if (cancelled()) return emptyResult;
       if (direct.isNotEmpty) return (tracks: direct, next: null);
     }
     // Handle Bilibili short share links (b23.tv / bili2233.cn) that hide the BV
@@ -1470,30 +1515,36 @@ class BilibiliSdk {
       try {
         final resolved =
             await _resolveShortLink(query).timeout(const Duration(seconds: 6));
+        if (cancelled()) return emptyResult;
         if (resolved != null) {
           final viaResolved = await fetchVideoInfo(resolved);
+          if (cancelled()) return emptyResult;
           if (viaResolved.isNotEmpty) return (tracks: viaResolved, next: null);
         }
       } catch (e) {
         debugPrint('Short link resolve error: $e');
       }
     }
+    if (cancelled()) return emptyResult;
 
     // Give the music search a head start. General search does not need a
     // signature or a fingerprint, so it can answer while those are loading.
     final tryGeneral = Completer<void>();
     final delay = Timer(const Duration(milliseconds: 650), tryGeneral.complete);
     var finished = false;
-    bool shouldStop() => finished || (isCancelled?.call() ?? false);
+    bool shouldStop() => finished || cancelled();
     Future<BiliSearchPage> fetchClassified(bool musicOnly, int page) =>
         _searchByType(
           query,
           musicOnly: musicOnly,
           page: page,
-          shouldStop: () => page == 1 && shouldStop(),
+          shouldStop: () => cancelled() || (page == 1 && finished),
         );
-    Future<BiliSearchPage> fetchGeneral(bool musicOnly, int page) =>
-        _searchGeneral(query, musicOnly: musicOnly, page: page);
+    Future<BiliSearchPage> fetchGeneral(bool musicOnly, int page) async {
+      if (cancelled()) return emptyPage;
+      return _searchGeneral(query, musicOnly: musicOnly, page: page);
+    }
+
     final classified =
         _searchCatalog(fetchClassified, fetchGeneral, shouldStop: shouldStop)
             .then((result) {
@@ -1521,7 +1572,7 @@ class BilibiliSdk {
       delay.cancel();
       if (!tryGeneral.isCompleted) tryGeneral.complete();
     }
-    if (confirmedEmpty) return (tracks: const <Track>[], next: null);
+    if (confirmedEmpty || cancelled()) return emptyResult;
     throw const BiliApiException('search unavailable');
   }
 

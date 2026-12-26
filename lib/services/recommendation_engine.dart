@@ -115,12 +115,19 @@ class TasteProfile {
       if (key.isNotEmpty) songs.add(key);
     }
 
-    final seeds = [
-      for (final e in weights.entries)
-        // Bilibili is asked what is related to a seed: a song from the
-        // phone has no video to ask about.
-        if (!byId[e.key]!.isLocal) (track: byId[e.key]!, weight: e.value),
-    ]..sort((a, b) => b.weight.compareTo(a.weight));
+    // Related results are keyed by video. Keep the strongest part so a
+    // multi-part upload takes only one seed slot across all pages.
+    final byVideo = <String, ({Track track, double weight})>{};
+    for (final entry in weights.entries) {
+      final track = byId[entry.key]!;
+      if (track.isLocal || track.bvid.isEmpty) continue;
+      final previous = byVideo[track.bvid];
+      if (previous == null || entry.value > previous.weight) {
+        byVideo[track.bvid] = (track: track, weight: entry.value);
+      }
+    }
+    final seeds = byVideo.values.toList()
+      ..sort((a, b) => b.weight.compareTo(a.weight));
 
     return TasteProfile(
       seeds: seeds,
@@ -285,11 +292,11 @@ class RecommendationEngine {
     final out = <Track>[];
     for (final r in ranked) {
       if (out.length >= limit) break;
-      final song = TasteProfile.songKey(r.track);
-      if (song.isNotEmpty && !songs.add(song)) continue;
       final artist = TrackCredit.artistOf(r.track).toLowerCase();
       final n = perArtistCount[artist] ?? 0;
       if (n >= perArtist) continue;
+      final song = TasteProfile.songKey(r.track);
+      if (song.isNotEmpty && !songs.add(song)) continue;
       perArtistCount[artist] = n + 1;
       out.add(r.track);
     }
@@ -303,7 +310,8 @@ class RecommendationEngine {
   static BiliAccount? _watchedInFlightAccount;
 
   @visibleForTesting
-  static Future<List<Track>?> Function() historyWith = BilibiliSdk.watchHistory;
+  static Future<List<Track>?> Function({BiliAccount? account}) historyWith =
+      BilibiliSdk.watchHistory;
 
   static void clearAccountData() {
     _watchedCache = const [];
@@ -319,7 +327,12 @@ class RecommendationEngine {
   static Future<List<Track>> accountHistory() async {
     await BiliAccountStore.ensureLoaded();
     final account = BiliAccountStore.current.value;
+    final revision = BiliAccountStore.revision;
     final enabled = await BiliAccountStore.historyEnabled();
+    if (revision != BiliAccountStore.revision ||
+        !identical(account, BiliAccountStore.current.value)) {
+      return const [];
+    }
     if (!identical(_watchedAccount, account) || !enabled || account == null) {
       clearAccountData();
       _watchedAccount = account;
@@ -334,20 +347,23 @@ class RecommendationEngine {
       return inFlight;
     }
     late final Future<List<Track>> fetch;
-    fetch =
-        _fetchAccountHistory(account, () => identical(_watchedInFlight, fetch));
+    fetch = _fetchAccountHistory(
+        account, revision, () => identical(_watchedInFlight, fetch));
     _watchedInFlight = fetch;
     _watchedInFlightAccount = account;
     return fetch;
   }
 
   static Future<List<Track>> _fetchAccountHistory(
-      BiliAccount account, bool Function() isCurrentFetch) async {
+      BiliAccount account, int revision, bool Function() isCurrentFetch) async {
     try {
-      final fresh = await historyWith();
-      if (!identical(BiliAccountStore.current.value, account) ||
-          !await BiliAccountStore.historyEnabled()) {
-        if (identical(_watchedAccount, account)) clearAccountData();
+      final fresh = await historyWith(account: account);
+      final enabled = await BiliAccountStore.historyEnabled();
+      if (!isCurrentFetch()) return const [];
+      if (!enabled ||
+          revision != BiliAccountStore.revision ||
+          !identical(account, BiliAccountStore.current.value)) {
+        clearAccountData();
         return const [];
       }
       // Back off on failures too, but only reuse data from this account.

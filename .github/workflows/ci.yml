@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   analyze-and-test:
     name: Analyze & test
@@ -57,6 +61,7 @@ jobs:
   # platform. CI builds use development symbols and an Android debug key.
   build:
     name: Build (${{ matrix.platform }})
+    needs: analyze-and-test
     strategy:
       fail-fast: false
       matrix:

@@ -386,7 +386,7 @@ class LrcEditorPage extends StatefulWidget {
 
   const LrcEditorPage({super.key, required this.initial});
 
-  /// Completes with the text to save, or null when cancelled.
+  /// Completes with changed, non-empty text, or null when there is no edit.
   static Future<String?> open(BuildContext context, {String initial = ''}) {
     return Navigator.of(context).push(MaterialPageRoute<String>(
       fullscreenDialog: true,
@@ -448,7 +448,8 @@ class _LrcEditorPageState extends State<LrcEditorPage> {
             TextButton(
               onPressed: () {
                 final text = _text.text.trim();
-                Navigator.of(context).pop(text.isEmpty ? null : text);
+                Navigator.of(context)
+                    .pop(_dirty && text.isNotEmpty ? text : null);
               },
               child: const Text(
                 '保存',

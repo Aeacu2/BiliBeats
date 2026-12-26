@@ -41,8 +41,10 @@ class ArtworkBackdrop extends StatelessWidget {
                         clipBehavior: Clip.hardEdge,
                         child: CachedCoverImage(
                           url: coverUrl,
-                          width: 64,
-                          height: 64,
+                          // Match the library and mini player thumbnail so
+                          // the heavily blurred backdrop shares their fetch.
+                          width: 48,
+                          height: 48,
                         ),
                       ),
                     ),

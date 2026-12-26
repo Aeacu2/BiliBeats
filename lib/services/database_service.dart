@@ -110,6 +110,10 @@ class DatabaseService {
   static final Map<String, Track> _downloadedById = {};
   static final List<Track> _recentlyPlayed = [];
 
+  // A compact playlist can still reference a removed song by id until a
+  // playlist save succeeds. Keep the song in the manifest on disk meanwhile.
+  static final Map<String, Track> _retainedPlaylistTracks = {};
+
   /// Track id -> how often and when it was last really listened to.
   static final Map<String, PlayStat> _plays = {};
   static Map<String, PlayStat>? _playStatsSnapshot;
@@ -128,6 +132,8 @@ class DatabaseService {
       StreamController<void>.broadcast();
   static final StreamController<void> _historyUpdateController =
       StreamController<void>.broadcast();
+  static final StreamController<Set<String>> _downloadAddedController =
+      StreamController<Set<String>>.broadcast();
 
   /// Ids whose local audio was just deleted. The player drops them from its
   /// queue so it never tries to open a file that is gone.
@@ -144,6 +150,11 @@ class DatabaseService {
   /// handler auto-advances, which no UI action would otherwise notice.
   static Stream<void> get historyUpdateStream =>
       _historyUpdateController.stream;
+
+  /// Tracks registered as available offline, including audio restored from a
+  /// backup. Playlist and metadata edits do not emit here.
+  static Stream<Set<String>> get downloadAddedStream =>
+      _downloadAddedController.stream;
 
   static Stream<Set<String>> get downloadRemovedStream =>
       _downloadRemovedController.stream;
@@ -217,6 +228,15 @@ class DatabaseService {
           _libraryChanged();
         } catch (e) {
           playlistsSaved = false;
+          final available = {for (final track in _downloadedTracks) track.id};
+          for (final playlist in _playlists) {
+            for (final track in playlist.tracks) {
+              final copy = listed[track.id];
+              if (copy != null && !available.contains(track.id)) {
+                _retainedPlaylistTracks[track.id] = copy;
+              }
+            }
+          }
           debugPrint('DatabaseService startup playlist persist failed: $e');
         }
       }
@@ -309,8 +329,11 @@ class DatabaseService {
           // Its file is gone (or the list was unreadable): the copy the list
           // had, else the one the older file kept.
           changed = true;
-          legacyCopies ??= await _legacyCopies();
-          track = listed[id] ?? legacyCopies[id];
+          track = listed[id];
+          if (track == null) {
+            legacyCopies ??= await _legacyCopies();
+            track = legacyCopies[id];
+          }
         }
         if (track != null) {
           tracks.add(track);
@@ -568,8 +591,14 @@ class DatabaseService {
     return '$body${body == '{' ? '' : ','}"tracks":$tracksJson}';
   }
 
+  static List<Track> _downloadManifest() => [
+        ..._downloadedTracks,
+        for (final track in _retainedPlaylistTracks.values)
+          if (!_downloadedById.containsKey(track.id)) track,
+      ];
+
   static Future<void> _persistDownloaded() {
-    final tracks = List<Track>.of(_downloadedTracks);
+    final tracks = _downloadManifest();
     return StoreFiles.saveSnapshot(
         _downloadedFile, () => EncodedJson(_tracksJson(tracks)));
   }
@@ -582,8 +611,13 @@ class DatabaseService {
 
   static String _json(Track t) => _trackJson[t] ??= jsonEncode(t.toMap());
 
+  static Map<String, Track> _playlistDownloadCopies() => {
+        for (final track in _downloadedTracks)
+          if (!_retainedPlaylistTracks.containsKey(track.id)) track.id: track,
+      };
+
   static EncodedJson _encodedPlaylists() {
-    final downloads = {for (final t in _downloadedTracks) t.id: t};
+    final downloads = _playlistDownloadCopies();
     final playlists = [
       for (final playlist in _playlists)
         (metadata: playlist.toMap(), tracks: List<Track>.of(playlist.tracks)),
@@ -615,7 +649,8 @@ class DatabaseService {
   /// of them, and a twentieth of the size — else in full, so nothing is
   /// lost whatever becomes of the download.
   static Future<void> _persistPlaylists() async {
-    final downloads = {for (final t in _downloadedTracks) t.id: t};
+    final downloads = _playlistDownloadCopies();
+    final retained = Map.of(_retainedPlaylistTracks);
     final playlists = [
       for (final playlist in _playlists)
         (metadata: playlist.toMap(), tracks: List<Track>.of(playlist.tracks)),
@@ -624,10 +659,17 @@ class DatabaseService {
     // Shown at once, not once the file is written: a heart tapped waits
     // for no disk (and, with writes queued, for no other file either).
     _libraryChanged();
-    await StoreFiles.saveSnapshot(
+    final saved = await StoreFiles.saveSnapshot(
       _playlistsFile,
       () => _encodePlaylistsSnapshot(downloads, playlists),
     );
+    if (saved) {
+      for (final entry in retained.entries) {
+        if (identical(_retainedPlaylistTracks[entry.key], entry.value)) {
+          _retainedPlaylistTracks.remove(entry.key);
+        }
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -844,11 +886,16 @@ class DatabaseService {
     if (restoring) {
       // A retry must save even the tracks an earlier attempt put in memory.
       await StoreFiles.write(
-          _downloadedFile, EncodedJson(_tracksJson(_downloadedTracks)));
+          _downloadedFile, EncodedJson(_tracksJson(_downloadManifest())));
     } else if (saved.isNotEmpty) {
       await _persistDownloaded();
     }
     if (restoring || saved.isNotEmpty) {
+      final registered = {
+        for (final track in restoring ? tracks : saved)
+          if (_downloadedById.containsKey(track.id)) track.id,
+      };
+      if (registered.isNotEmpty) _downloadAddedController.add(registered);
       _libraryChanged();
     }
     return saved;
@@ -862,11 +909,13 @@ class DatabaseService {
     await _ensureLoaded();
     await AudioDownloadService.delete(track, afterDelete: () async {
       _downloadedTracks.removeWhere((t) => t.id == track.id);
-      _downloadedById.remove(track.id);
+      final removed = _downloadedById.remove(track.id);
       _downloadRemovedController.add({track.id});
       // Playlists holding the song by id now write it in full — before the
       // list that id pointed into stops holding it.
-      if (_playlists.any((p) => p.tracks.any((t) => t.id == track.id))) {
+      if (removed != null &&
+          _playlists.any((p) => p.tracks.any((t) => t.id == track.id))) {
+        _retainedPlaylistTracks.putIfAbsent(track.id, () => removed);
         await _persistPlaylists();
       }
       await _persistDownloaded();

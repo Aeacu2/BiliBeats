@@ -6,6 +6,41 @@ import 'package:flutter_test/flutter_test.dart';
 import 'audio_test_harness.dart';
 import 'playlist_storage_helpers.dart';
 
+final class _BlockedPlaylistRename extends IOOverrides {
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    return path.contains('bilibeat_playlists2.json.') && path.endsWith('.tmp')
+        ? _PlaylistTemp(file)
+        : file;
+  }
+}
+
+class _PlaylistTemp implements File {
+  final File file;
+
+  _PlaylistTemp(this.file);
+
+  @override
+  Future<File> writeAsBytes(List<int> bytes,
+          {FileMode mode = FileMode.write, bool flush = false}) =>
+      file.writeAsBytes(bytes, mode: mode, flush: flush);
+
+  @override
+  Future<File> rename(String newPath) async =>
+      throw FileSystemException('Playlist write blocked', newPath);
+
+  @override
+  Future<bool> exists() => file.exists();
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) =>
+      file.delete(recursive: recursive);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// The first launch after the upgrade: playlists move from the older file,
 /// in which every song is kept in full, to one that names downloads by id.
 void main() {
@@ -95,6 +130,42 @@ void main() {
       final entries = written.firstWhere((p) => p['id'] == id)['tracks'];
       expect((entries as List).first, kept.toMap(), reason: id);
     }
+  });
+
+  test('failed playlist persistence keeps a removed track resolvable',
+      () async {
+    final track = song('Retained_p1');
+    await downloaded(docs, track);
+    await DatabaseService.saveDownloadedTrack(track);
+    final list = await DatabaseService.createPlaylist('retained');
+    await DatabaseService.addTrackToPlaylist(list.id, track);
+
+    Future<List<dynamic>> entries() async {
+      final written = await stored(docs, 'bilibeat_playlists2.json') as List;
+      return written.firstWhere((p) => p['id'] == list.id)['tracks'] as List;
+    }
+
+    Future<Iterable<dynamic>> manifestIds() async {
+      final manifest = await stored(docs, 'bilibeat_downloaded.json') as List;
+      return manifest.map((row) => row['id']);
+    }
+
+    expect(await entries(), [track.id]);
+    await IOOverrides.runWithIOOverrides(
+      () => DatabaseService.removeDownloadedTrack(track),
+      _BlockedPlaylistRename(),
+    );
+    expect(await DatabaseService.downloadedTrack(track.id), isNull);
+    expect(await entries(), [track.id]);
+    expect(await manifestIds(), contains(track.id));
+
+    await DatabaseService.saveDownloadedTrack(song('Unrelated_p1'));
+    expect(await manifestIds(), contains(track.id));
+
+    await DatabaseService.renamePlaylist(list.id, 'retained again');
+    expect(await entries(), [track.toMap()]);
+    await DatabaseService.saveDownloadedTrack(song('Another_p1'));
+    expect(await manifestIds(), isNot(contains(track.id)));
   });
 
   test('an edit applied everywhere is written by id again', () async {

@@ -84,21 +84,16 @@ class ImportDownloadQueue {
 
   // Lives as long as the app.
   // ignore: cancel_subscriptions
-  static StreamSubscription<void>? _libSub;
+  static StreamSubscription<Set<String>>? _downloadSub;
 
   static void _ensureListeners() {
-    _libSub ??= DatabaseService.libraryUpdateStream.listen((_) {
-      if (_pending.isNotEmpty) unawaited(_pruneDownloaded());
-    });
+    _downloadSub ??=
+        DatabaseService.downloadAddedStream.listen(_pruneDownloaded);
   }
 
-  static Future<void> _pruneDownloaded() async {
+  static Future<void> _pruneDownloaded(Set<String> downloaded) async {
     if (!_loaded || _pending.isEmpty) return;
     final generation = _generation;
-    final downloaded = {
-      for (final t in await DatabaseService.getDownloadedTracks()) t.id,
-    };
-    if (generation != _generation || _pending.isEmpty) return;
     var removed = 0;
     _pending.removeWhere((p) {
       if (!downloaded.contains(p.track.id)) return false;
@@ -114,7 +109,7 @@ class ImportDownloadQueue {
     if (removed > 0) {
       _completed += removed;
       await _save();
-      _pump();
+      if (generation == _generation) _pump();
     }
   }
 
@@ -185,19 +180,19 @@ class ImportDownloadQueue {
     final here = {
       for (final t in await DatabaseService.getDownloadedTracks()) t.id
     };
-    if (_pending.isEmpty) _completed = 0;
     final queued = {for (final p in _pending) p.track.id};
     var added = 0;
     for (final track in tracks) {
       if (here.contains(track.id)) continue;
       // Do not reorder or reset work that is already queued or running.
       if (!queued.add(track.id)) continue;
+      if (_pending.isEmpty) _completed = 0;
       added++;
       _failedThisRun.remove(track.id);
       _pending.add((track: track, attempts: 0));
       _jobTokens[track.id] = Object();
     }
-    await _save();
+    if (added > 0) await _save();
     _pump();
     return added;
   }
@@ -285,10 +280,11 @@ class ImportDownloadQueue {
   static void _pump() {
     bool waiting(({Track track, int attempts}) p) =>
         p.attempts < _maxAttempts && !_failedThisRun.contains(p.track.id);
-    remaining.value = _pending.where(waiting).length;
+    final waitingCount = _pending.where(waiting).length;
+    remaining.value = waitingCount;
     status.value = ImportQueueState(
       pending: _pending.length,
-      failed: _pending.where((p) => !waiting(p)).length,
+      failed: _pending.length - waitingCount,
       completed: _completed,
       paused: _paused,
     );
@@ -324,13 +320,15 @@ class ImportDownloadQueue {
         _pending.removeAt(at);
         _jobTokens.remove(track.id);
         _completed++;
+        await _save();
       } else if (!_paused && !interrupted) {
         final failed = _pending[at];
         _pending[at] = (track: failed.track, attempts: failed.attempts + 1);
         _failedThisRun.add(track.id);
+        await _save();
       }
     }
-    await _save();
+    if (generation != _generation) return;
     _running.remove(track.id);
     _pump();
   }
@@ -338,8 +336,8 @@ class ImportDownloadQueue {
   @visibleForTesting
   static void resetForTest() {
     _generation++;
-    _libSub?.cancel();
-    _libSub = null;
+    _downloadSub?.cancel();
+    _downloadSub = null;
     _interrupted.clear();
     _jobTokens.clear();
     _pending.clear();

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -529,6 +530,7 @@ class KaraokeTextState extends State<KaraokeText>
   Duration _reportedAt = Duration.zero;
   Duration _elapsed = Duration.zero;
   double _runBaseMs = 0;
+  double _lastWordEnd = 0;
 
   /// Never run ahead of the last report by more than this: if the reports
   /// stop (a stall the playing flag has not caught up with), so does the fill.
@@ -539,8 +541,8 @@ class KaraokeTextState extends State<KaraokeText>
     super.initState();
     widget.position.addListener(_onReport);
     widget.playing?.addListener(_syncTicker);
+    _updateWordEnd();
     _onReport();
-    _syncTicker();
   }
 
   @override
@@ -548,6 +550,8 @@ class KaraokeTextState extends State<KaraokeText>
     super.didUpdateWidget(oldWidget);
     final positionChanged = oldWidget.position != widget.position;
     final playingChanged = oldWidget.playing != widget.playing;
+    final timingChanged =
+        oldWidget.words != widget.words || oldWidget.offset != widget.offset;
     if (positionChanged) {
       oldWidget.position.removeListener(_onReport);
       widget.position.addListener(_onReport);
@@ -556,25 +560,40 @@ class KaraokeTextState extends State<KaraokeText>
       oldWidget.playing?.removeListener(_syncTicker);
       widget.playing?.addListener(_syncTicker);
     }
-    if (positionChanged || oldWidget.offset != widget.offset) {
+    if (timingChanged) _updateWordEnd();
+    if (positionChanged || timingChanged) {
       _onReport();
-      now.value = _runBaseMs / 1000 - widget.offset;
+      now.value = math.min(_runBaseMs / 1000 - widget.offset, _lastWordEnd);
     }
     if (playingChanged) _syncTicker();
+  }
+
+  void _updateWordEnd() {
+    _lastWordEnd =
+        widget.words.fold<double>(0, (end, word) => math.max(end, word.end));
   }
 
   void _onReport() {
     _reportedAt = _elapsed;
     _runBaseMs = widget.position.value.inMilliseconds.toDouble();
-    if (!_ticker.isActive) now.value = _runBaseMs / 1000 - widget.offset;
+    final position = _runBaseMs / 1000 - widget.offset;
+    if (!_ticker.isActive || position >= _lastWordEnd) {
+      now.value = math.min(position, _lastWordEnd);
+    }
+    _syncTicker();
   }
 
   void _syncTicker() {
+    final reported = widget.position.value.inMilliseconds.toDouble();
+    final position = reported / 1000 - widget.offset;
+    if (widget.words.isEmpty || position >= _lastWordEnd) {
+      _ticker.stop();
+      now.value = _lastWordEnd;
+      return;
+    }
     final moving = widget.playing?.value ?? true;
     if (!moving) {
       _ticker.stop();
-      final position =
-          widget.position.value.inMilliseconds / 1000 - widget.offset;
       // Keep a small interpolation lead on pause to avoid a backwards flash.
       if (now.value - position >= 0.35 || now.value <= position) {
         now.value = position;
@@ -583,7 +602,6 @@ class KaraokeTextState extends State<KaraokeText>
     }
     if (_ticker.isActive) return;
     final displayed = (now.value + widget.offset) * 1000;
-    final reported = widget.position.value.inMilliseconds.toDouble();
     final lead = displayed - reported;
     _runBaseMs = lead > 0 && lead < 350 ? displayed : reported;
     _elapsed = _reportedAt = Duration.zero;
@@ -602,7 +620,7 @@ class KaraokeTextState extends State<KaraokeText>
     // A real jump back (a seek) is larger and is followed.
     final behind = now.value - next;
     if (behind > 0 && behind < 0.35) return;
-    now.value = next;
+    now.value = math.min(next, _lastWordEnd);
   }
 
   @visibleForTesting

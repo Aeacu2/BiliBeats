@@ -105,8 +105,7 @@ class _AccountOptionsState extends State<_AccountOptions> {
     if (_backupBusy) return;
     setState(() => _backupBusy = true);
     try {
-      await DownloadFavorites.enable(_account);
-      await DownloadFavorites.sync(_account);
+      await DownloadFavorites.sync(_account, enableIfNeeded: true);
       if (mounted) {
         showAppToast(context, message: '下载视频已同步到 B 站收藏夹');
       }
@@ -197,7 +196,7 @@ class _FavoriteFoldersSheetState extends State<FavoriteFoldersSheet> {
   }
 
   Future<List<({int id, String title, int count})>?> _fetchFolders() async {
-    final folders = await BilibiliSdk.favoriteFolders(widget.account.mid);
+    final folders = await BilibiliSdk.favoriteFolders(widget.account);
     if (folders != null) {
       await _loadLinked(folders);
     }
@@ -206,17 +205,12 @@ class _FavoriteFoldersSheetState extends State<FavoriteFoldersSheet> {
 
   Future<void> _loadLinked(
       List<({int id, String title, int count})> folders) async {
-    final results = await Future.wait([
-      for (final folder in folders)
-        BiliFavorites.isLinked(widget.account.mid, folder.id),
-    ]);
+    final linked = await BiliFavorites.linkedFolders(
+        widget.account.mid, folders.map((folder) => folder.id));
     if (!mounted) return;
     _linked
       ..clear()
-      ..addAll([
-        for (var i = 0; i < folders.length; i++)
-          if (results[i]) folders[i].id,
-      ]);
+      ..addAll(linked);
   }
 
   @override
@@ -400,7 +394,7 @@ class _FavoriteImportSheetState extends State<FavoriteImportSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final choices = _choices;
+    final choices = _loading || _failed ? const <Track>[] : _choices;
     final count = choices.where((t) => _selected.contains(t.id)).length;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       SheetTitle('选择收藏', detail: widget.folderName),
@@ -414,8 +408,8 @@ class _FavoriteImportSheetState extends State<FavoriteImportSheet> {
             const SizedBox(height: 16),
             Text(
                 _failed
-                    ? '读取中断，已读取 ${_scan.tracks.length} 条'
-                    : '已读取 ${_scan.tracks.length} 条',
+                    ? '读取中断，已读取 ${_scan.trackCount} 条'
+                    : '已读取 ${_scan.trackCount} 条',
                 style: AppTypography.bodyMedium),
             if (_failed)
               TextButton(onPressed: _read, child: const Text('继续读取')),

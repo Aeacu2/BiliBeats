@@ -4,6 +4,7 @@ import 'package:bilibeats/models/track.dart';
 import 'package:bilibeats/services/audio_download_service.dart';
 import 'package:bilibeats/services/audio_player_handler.dart';
 import 'package:bilibeats/services/database_service.dart';
+import 'package:bilibeats/services/prefs.dart';
 import 'package:bilibeats/services/trim_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' as ja;
@@ -619,6 +620,43 @@ void main() {
     await handler.dispose();
   });
 
+  test('loudness backfill waits for playback with normalization enabled',
+      () async {
+    final tracks = await downloaded(['pb-disabled-loud']);
+    final first = handlerFor(FakeAudioPlayer());
+    await first.playTrack(tracks.single, queue: tracks);
+    await first.saveSession();
+    await first.dispose();
+
+    await Prefs.set('normalizeVolume', false);
+    addTearDown(() => Prefs.set('normalizeVolume', null));
+    var lookups = 0;
+    final handler = BiliBeatsAudioHandler(
+      player: FakeAudioPlayer(),
+      manageAudioSession: false,
+      loudnessLookup: (_, __) async {
+        lookups++;
+        return -8;
+      },
+    );
+    addTearDown(handler.dispose);
+
+    await handler.restoreSession();
+    expect(handler.normalizeVolume.value, isFalse);
+    expect(lookups, 0);
+    await handler.setNormalizeVolume(true);
+    expect(lookups, 0);
+
+    await handler.setNormalizeVolume(false);
+    await handler.play();
+    await pumpEventQueue();
+    expect(lookups, 0);
+
+    await handler.setNormalizeVolume(true);
+    await waitFor(() => handler.currentTrack?.loudness == -8);
+    expect(lookups, 1);
+  });
+
   test('play after stop carries on with the same queue', () async {
     final t = await downloaded(['pb-stop-a', 'pb-stop-b']);
     final fake = FakeAudioPlayer();
@@ -653,6 +691,25 @@ void main() {
     expect(fake.playing, isTrue);
 
     await handler.dispose();
+  });
+
+  test('stop cancels play waiting for a session restore', () async {
+    final tracks = await downloaded(['pb-cold-stop']);
+    final first = handlerFor(FakeAudioPlayer());
+    await first.playTrack(tracks.single, queue: tracks);
+    await first.saveSession();
+    await first.dispose();
+
+    final fake = FakeAudioPlayer()
+      ..setSourceDelay = const Duration(milliseconds: 50);
+    final handler = handlerFor(fake);
+    addTearDown(handler.dispose);
+    final playing = handler.play();
+    await waitFor(() => fake.setSourceCalls == 1);
+    await Future.wait([playing, handler.stop()]);
+
+    expect(fake.playCalls, 0);
+    expect(fake.playing, isFalse);
   });
 
   test('removing the only queued song leaves nothing playing', () async {
