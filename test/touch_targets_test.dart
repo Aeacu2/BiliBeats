@@ -3,12 +3,16 @@ import 'dart:io';
 
 import 'package:bilibeats/app/app_services.dart';
 import 'package:bilibeats/app/app_shell.dart';
+import 'package:bilibeats/models/lyrics.dart';
 import 'package:bilibeats/models/track.dart';
 import 'package:bilibeats/screens/now_playing_page.dart';
 import 'package:bilibeats/services/audio_player_handler.dart';
 import 'package:bilibeats/services/database_service.dart';
 import 'package:bilibeats/state/library_controller.dart';
+import 'package:bilibeats/state/lyrics_controller.dart';
 import 'package:bilibeats/theme/app_theme.dart';
+import 'package:bilibeats/widgets/lyrics_view.dart';
+import 'package:bilibeats/widgets/mini_player.dart';
 import 'package:bilibeats/widgets/song_tile.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -175,6 +179,56 @@ void main() {
     await tester.pump();
     expect(play.hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
+    await finish(tester, handler);
+  });
+
+  testWidgets('MIX Flip window can open and resize the playing lyrics',
+      (tester) async {
+    final handler =
+        await boot(tester, const AppShell(), width: 809 / 3, height: 1392 / 3);
+    await tester.tap(find.descendant(
+      of: find.byType(MiniPlayer),
+      matching: find.text('song 0'),
+    ));
+    await tester.pumpAndSettle();
+
+    expectCentredTargets(tester, atLeast: 5);
+    for (final tooltip in ['上一首', '暂停', '下一首']) {
+      expect(find.byTooltip(tooltip).hitTestable(), findsOneWidget);
+    }
+
+    final lyrics = AppServices.instance.lyrics;
+    lyrics.state.value = LyricsState.loading;
+    await tester.tap(find.widgetWithText(TextButton, '歌词'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('正在查找歌词…').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.runAsync(() => lyrics.choose(
+          tracks.first,
+          const Lyrics(source: 'user', lines: [
+            LyricLine(time: 0, text: 'First test line'),
+            LyricLine(time: 10, text: 'Second test line'),
+          ]),
+        ));
+    await tester.pumpAndSettle();
+    expect(find.byType(LyricsView).hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('暂停'));
+    await tester.pumpAndSettle();
+    expect(handler.playingNotifier.value, isFalse);
+    const position = Duration(seconds: 12);
+    await tester.runAsync(() => handler.seek(position));
+
+    for (final size in [const Size(1224, 2912), const Size(809, 1392)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      expect(find.byType(LyricsView).hitTestable(), findsOneWidget);
+      expect(find.byTooltip('播放').hitTestable(), findsOneWidget);
+      expect(handler.currentTrack?.id, tracks.first.id);
+      expect(handler.position, position);
+      expect(tester.takeException(), isNull);
+    }
     await finish(tester, handler);
   });
 

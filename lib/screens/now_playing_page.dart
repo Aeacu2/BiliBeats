@@ -270,12 +270,18 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final controlsHeight = _controlHeight(context);
+        // The MIX Flip's default app area is narrower than a regular phone.
+        // Use the window bounds so the same route can resize when folded.
+        final compact = constraints.maxWidth < 320;
         final split = constraints.maxWidth >= 690 &&
             constraints.maxHeight >= controlsHeight + 86;
-        final scroll = !split && constraints.maxHeight < controlsHeight + 300;
-        final header = _topBar(track);
-        final mediaPane = _mediaPane(track);
-        final controls = _controls(track);
+        final scroll = !split &&
+            (constraints.maxHeight < controlsHeight + (compact ? 110 : 300) ||
+                compact && _calibrating != null);
+        final header = _topBar(track, compact: compact);
+        final mediaPane = _mediaPane(track, compact: compact);
+        final controls = _controls(track, compact: compact);
+        final mediaGap = SizedBox(height: compact ? 8 : 14);
         final bottomSpace = SizedBox(height: scroll ? 12 : 18);
 
         return GestureDetector(
@@ -292,7 +298,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
             child: ConstrainedBox(
               constraints: BoxConstraints(maxWidth: split ? 1040 : 500),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: _gutter),
+                padding:
+                    EdgeInsets.symmetric(horizontal: compact ? 12 : _gutter),
                 child: split
                     ? Column(
                         children: [
@@ -314,12 +321,13 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                             child: Column(
                               children: [
                                 header,
+                                if (compact) ...[controls, mediaGap],
                                 SizedBox(
-                                  height: _showLyrics ? 328 : 288,
+                                  height:
+                                      _showLyrics ? 328 : (compact ? 156 : 288),
                                   child: mediaPane,
                                 ),
-                                const SizedBox(height: 14),
-                                controls,
+                                if (!compact) ...[mediaGap, controls],
                                 bottomSpace,
                               ],
                             ),
@@ -328,7 +336,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                             children: [
                               header,
                               Expanded(child: mediaPane),
-                              const SizedBox(height: 14),
+                              mediaGap,
                               controls,
                               bottomSpace,
                             ],
@@ -341,7 +349,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     );
   }
 
-  Widget _mediaPane(Track track) {
+  Widget _mediaPane(Track track, {required bool compact}) {
     return AnimatedSwitcher(
       duration: AppMotion.durationOf(context, AppMotion.base),
       switchInCurve: AppMotion.standard,
@@ -359,7 +367,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
       child: _showLyrics
           ? KeyedSubtree(
               key: const ValueKey('lyrics'),
-              child: _lyricsPane(),
+              child: _lyricsPane(compact: compact),
             )
           : _Artwork(
               key: const ValueKey('art'),
@@ -371,13 +379,13 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     );
   }
 
-  Widget _controls(Track track) {
+  Widget _controls(Track track, {required bool compact}) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         Padding(
           padding: const EdgeInsets.only(left: 10, right: 4),
-          child: _titleRow(track),
+          child: _titleRow(track, compact: compact),
         ),
         const SizedBox(height: 4),
         Padding(
@@ -399,14 +407,14 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
             },
           ),
         ),
-        const SizedBox(height: 10),
-        _transport(),
+        SizedBox(height: compact ? 6 : 10),
+        _transport(compact: compact),
       ],
     );
   }
 
-  Widget _topBar(Track track) {
-    const sideWidth = 2 * _PlayerIconButton.size;
+  Widget _topBar(Track track, {required bool compact}) {
+    final sideWidth = (compact ? 1 : 2) * _PlayerIconButton.size;
     const height = BoxConstraints(minHeight: 54);
     if (_calibrating != null) {
       return ConstrainedBox(
@@ -465,14 +473,15 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                 icon: Icons.keyboard_arrow_down_rounded,
                 onPressed: () => Navigator.of(context).maybePop(),
               ),
-              _PlayerIconButton(
-                tooltip: '睡眠定时',
-                icon: sleep.isActive
-                    ? Icons.bedtime_rounded
-                    : Icons.bedtime_outlined,
-                active: sleep.isActive,
-                onPressed: () => SleepTimerSheet.show(context),
-              ),
+              if (!compact)
+                _PlayerIconButton(
+                  tooltip: '睡眠定时',
+                  icon: sleep.isActive
+                      ? Icons.bedtime_rounded
+                      : Icons.bedtime_outlined,
+                  active: sleep.isActive,
+                  onPressed: () => SleepTimerSheet.show(context),
+                ),
             ],
           );
           final trailing = SizedBox(
@@ -487,12 +496,13 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                       ? _openLyricsSheet
                       : () => _openCoverSheet(track),
                 ),
-                _PlayerIconButton(
-                  tooltip: '更多',
-                  icon: Icons.more_horiz_rounded,
-                  onPressed: () =>
-                      TrackSheet.show(context, track, forPlayer: true),
-                ),
+                if (!compact)
+                  _PlayerIconButton(
+                    tooltip: '更多',
+                    icon: Icons.more_horiz_rounded,
+                    onPressed: () =>
+                        TrackSheet.show(context, track, forPlayer: true),
+                  ),
               ],
             ),
           );
@@ -563,13 +573,13 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     );
   }
 
-  Widget _lyricsPane() {
+  Widget _lyricsPane({required bool compact}) {
     return ValueListenableBuilder<LyricsState>(
       valueListenable: _lyrics.state,
       builder: (context, state, _) {
         switch (state.status) {
           case LyricsStatus.loading:
-            return const _LyricsLoading();
+            return _LyricsLoading(compact: compact);
           case LyricsStatus.empty:
             return _LyricsEmpty(onFind: _openLyricsSheet);
           case LyricsStatus.ready:
@@ -595,7 +605,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     );
   }
 
-  Widget _titleRow(Track track) {
+  Widget _titleRow(Track track, {required bool compact}) {
     final library = AppServices.instance.library;
     return Row(
       children: [
@@ -605,7 +615,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
             children: [
               MarqueeText(
                 text: track.title,
-                style: AppTypography.display.copyWith(fontSize: 30),
+                style:
+                    AppTypography.display.copyWith(fontSize: compact ? 22 : 30),
               ),
               const SizedBox(height: 4),
               MarqueeText(
@@ -654,7 +665,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
   }
 
   /// Play mode · previous · play · next · queue, across the full width.
-  Widget _transport() {
+  Widget _transport({required bool compact}) {
     return ValueListenableBuilder<PlaybackQueueSnapshot>(
       valueListenable: _handler.queueNotifier,
       builder: (context, queue, _) {
@@ -666,17 +677,20 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                 LoopMode.off => (Icons.east_rounded, '顺序播放'),
               };
         return Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          mainAxisAlignment: compact
+              ? MainAxisAlignment.spaceEvenly
+              : MainAxisAlignment.spaceBetween,
           children: [
-            _PlayerIconButton(
-              tooltip: modeLabel,
-              icon: modeIcon,
-              active: queue.isShuffle || queue.loopMode == LoopMode.one,
-              onPressed: () {
-                Haptics.medium();
-                _runPlaybackAction(_handler.cyclePlayMode);
-              },
-            ),
+            if (!compact)
+              _PlayerIconButton(
+                tooltip: modeLabel,
+                icon: modeIcon,
+                active: queue.isShuffle || queue.loopMode == LoopMode.one,
+                onPressed: () {
+                  Haptics.medium();
+                  _runPlaybackAction(_handler.cyclePlayMode);
+                },
+              ),
             _PlayerIconButton(
               tooltip: '上一首',
               icon: Icons.skip_previous_rounded,
@@ -705,11 +719,12 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                 _runPlaybackAction(_handler.skipToNext);
               },
             ),
-            _PlayerIconButton(
-              tooltip: '播放队列',
-              icon: Icons.queue_music_rounded,
-              onPressed: () => PlaybackQueueSheet.show(context),
-            ),
+            if (!compact)
+              _PlayerIconButton(
+                tooltip: '播放队列',
+                icon: Icons.queue_music_rounded,
+                onPressed: () => PlaybackQueueSheet.show(context),
+              ),
           ],
         );
       },
@@ -806,26 +821,31 @@ class _Artwork extends StatelessWidget {
 }
 
 class _LyricsLoading extends StatelessWidget {
-  const _LyricsLoading();
+  final bool compact;
+
+  const _LyricsLoading({required this.compact});
 
   @override
   Widget build(BuildContext context) {
+    const label = Text('正在查找歌词…', style: AppTypography.bodyMedium);
     return Semantics(
       liveRegion: true,
-      child: const Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('正在查找歌词…', style: AppTypography.bodyMedium),
-            SizedBox(height: 18),
-            Shimmer(width: 220, height: 20),
-            SizedBox(height: 18),
-            Shimmer(width: 160, height: 20),
-            SizedBox(height: 18),
-            Shimmer(width: 190, height: 20),
-          ],
-        ),
+      child: Center(
+        child: compact
+            ? label
+            : const Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  label,
+                  SizedBox(height: 18),
+                  Shimmer(width: 220, height: 20),
+                  SizedBox(height: 18),
+                  Shimmer(width: 160, height: 20),
+                  SizedBox(height: 18),
+                  Shimmer(width: 190, height: 20),
+                ],
+              ),
       ),
     );
   }

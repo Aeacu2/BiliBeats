@@ -19,6 +19,8 @@
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules">
+        <!-- HyperOS fold/unfold continuity for the running Flutter activity. -->
+        <meta-data android:name="miui.supportAppContinuity" android:value="true" />
         <activity
             android:name="com.bilibeats.app.MainActivity"
             android:exported="true"
@@ -27,7 +29,12 @@
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
+            android:resizeableActivity="true"
             android:windowSoftInputMode="adjustResize">
+            <!-- Android 15+ cover-screen opt-in. HyperOS controls launcher eligibility. -->
+            <property
+                android:name="android.window.PROPERTY_COMPAT_ALLOW_SMALL_COVER_SCREEN"
+                android:value="1" />
             <!-- Specifies an Android theme to apply to this Activity as soon as
                  the Android process has started. This theme is visible to the user
                  while the Flutter UI initializes. After that, this theme continues
