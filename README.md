@@ -19,6 +19,15 @@
 > 自 6.0.0 之后的版本起，应用包名由 `com.bilibeat.bilibeat` 更改为 `com.bilibeats.app`。
 > 系统会将其视为另一款应用：旧版本不会被覆盖升级，资料库亦不会迁移，请卸载旧版本后重新安装。
 
+#### BiliBeta 实验版
+
+BiliBeta（`com.bilibeats.app.beta`）可与正式版同时安装，各自保留资料库。在播放页点麦克风图标可开始跟唱录音，在「设置 → 我的录音」可试听或导出。
+
+```bash
+ORG_GRADLE_PROJECT_bilibeatsBeta=true flutter build apk --release --flavor beta --target-platform android-arm64
+adb install -r build/app/outputs/flutter-apk/app-beta-release.apk
+```
+
 #### 小米 MIX Flip 外屏
 
 在「设置 → 外屏 → 应用管理」中添加 BiliBeats（是否列出由 HyperOS 决定）。从外屏打开后，点底部迷你播放器进入播放页。窄窗口会显示紧凑版播放页，可查看封面和同步歌词、拖动进度和切歌。

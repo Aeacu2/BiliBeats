@@ -16,6 +16,7 @@ import '../services/library_backup.dart';
 import '../services/library_transfer.dart';
 import '../services/local_songs.dart';
 import '../services/track_naming.dart';
+import '../services/voice_recorder.dart';
 import '../theme/app_theme.dart';
 import '../utils/snack.dart';
 import '../widgets/bili_account_sheet.dart';
@@ -24,6 +25,7 @@ import '../widgets/import_local_songs.dart';
 import '../widgets/library_backup_sheet.dart';
 import '../widgets/quality_upgrade_sheet.dart';
 import '../widgets/sheet.dart';
+import '../widgets/voice_recordings_sheet.dart';
 
 class SettingsSheet extends StatefulWidget {
   const SettingsSheet({super.key});
@@ -318,6 +320,13 @@ class _SettingsSheetState extends State<SettingsSheet>
                       icon: Icons.folder_open_rounded,
                       label: Platform.isAndroid ? '音频文件' : '音频存储文件夹',
                       onTap: _openAudioFolder,
+                    ),
+                  if (VoiceRecorder.supported)
+                    _SettingAction(
+                      icon: Icons.mic_none_rounded,
+                      label: '我的录音',
+                      onTap: () =>
+                          unawaited(VoiceRecordingsSheet.show(context)),
                     ),
                 ],
               ),

@@ -239,7 +239,7 @@ class AudioFilesProvider : DocumentsProvider() {
         cursor.newRow()
             .add(Root.COLUMN_ROOT_ID, ROOT_ID)
             .add(Root.COLUMN_FLAGS, Root.FLAG_LOCAL_ONLY)
-            .add(Root.COLUMN_TITLE, "BiliBeats")
+            .add(Root.COLUMN_TITLE, context?.getString(R.string.app_name))
             .add(Root.COLUMN_DOCUMENT_ID, FOLDER_ID)
             .add(Root.COLUMN_ICON, R.mipmap.ic_launcher)
         return cursor
@@ -248,7 +248,7 @@ class AudioFilesProvider : DocumentsProvider() {
     private fun addFolder(cursor: MatrixCursor) {
         cursor.newRow()
             .add(Document.COLUMN_DOCUMENT_ID, FOLDER_ID)
-            .add(Document.COLUMN_DISPLAY_NAME, "BiliBeats")
+            .add(Document.COLUMN_DISPLAY_NAME, context?.getString(R.string.app_name))
             .add(Document.COLUMN_MIME_TYPE, Document.MIME_TYPE_DIR)
             .add(Document.COLUMN_SIZE, null)
             .add(Document.COLUMN_LAST_MODIFIED, audioDir().lastModified())

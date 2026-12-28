@@ -38,6 +38,7 @@ class MainActivity : AudioServiceActivity() {
     private var permissionsChannel: MethodChannel? = null
     private var filesChannel: MethodChannel? = null
     private var accountChannel: MethodChannel? = null
+    private var voiceInput: VoiceInput? = null
     private var pendingPick: MethodChannel.Result? = null
 
     /// Audio files handed to the app (opened with or shared to BiliBeats)
@@ -61,6 +62,25 @@ class MainActivity : AudioServiceActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (takeAudio(intent)) localChannel?.invokeMethod("opened", null)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        voiceInput?.onStart()
+    }
+
+    override fun onStop() {
+        voiceInput?.onStop()
+        super.onStop()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        voiceInput?.onPermissionResult(requestCode)
     }
 
     /// Notes the audio files [intent] carries; true when it carries any.
@@ -228,6 +248,9 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        if (packageName == "com.bilibeats.app.beta") {
+            voiceInput = VoiceInput(this, flutterEngine.dartExecutor.binaryMessenger)
+        }
         backupChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bilibeats/backup")
             .apply {
                 setMethodCallHandler { call, result ->
@@ -353,6 +376,8 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        voiceInput?.close()
+        voiceInput = null
         backupChannel?.setMethodCallHandler(null)
         backupChannel = null
         localChannel?.setMethodCallHandler(null)

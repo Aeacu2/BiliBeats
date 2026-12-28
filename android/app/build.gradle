@@ -40,6 +40,19 @@ android {
         versionName = flutter.versionName
     }
 
+    // Opt in so ordinary builds keep the unflavored release and APK path.
+    if (project.findProperty("bilibeatsBeta") == "true") {
+        flavorDimensions += "distribution"
+        productFlavors {
+            beta {
+                dimension "distribution"
+                applicationIdSuffix ".beta"
+                versionCode 1
+                versionName "0.0.1"
+            }
+        }
+    }
+
     signingConfigs {
         release {
             if (hasReleaseKey) {

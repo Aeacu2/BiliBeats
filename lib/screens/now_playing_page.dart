@@ -8,6 +8,7 @@ import '../models/track.dart';
 import '../services/audio_player_handler.dart';
 import '../services/database_service.dart';
 import '../services/trim_store.dart';
+import '../services/voice_recorder.dart';
 import '../state/library_controller.dart';
 import '../state/lyrics_controller.dart';
 import '../theme/app_theme.dart';
@@ -28,6 +29,7 @@ import '../widgets/shimmer.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import '../widgets/track_cover_sheet.dart';
 import '../widgets/track_sheet.dart';
+import '../widgets/voice_recordings_sheet.dart';
 
 /// The full-screen player with artwork or lyrics and the live queue controls.
 class NowPlayingPage extends StatefulWidget {
@@ -84,6 +86,7 @@ class NowPlayingPage extends StatefulWidget {
 
 class _NowPlayingPageState extends State<NowPlayingPage> {
   late final BiliBeatsAudioHandler _handler;
+  final _recorder = VoiceRecorder.instance;
   LyricsController get _lyrics => AppServices.instance.lyrics;
 
   late final ValueNotifier<Duration> _position;
@@ -104,11 +107,14 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     _positionSub = _handler.positionStream
         .listen((position) => _position.value = position);
     _handler.nowPlaying.addListener(_onTrackChanged);
+    _recorder.addListener(_onRecordingChanged);
   }
 
   @override
   void dispose() {
     _handler.nowPlaying.removeListener(_onTrackChanged);
+    _recorder.removeListener(_onRecordingChanged);
+    unawaited(_recorder.stop());
     _positionSub?.cancel();
     _position.dispose();
     _releaseHold?.call();
@@ -118,6 +124,9 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
   void _onTrackChanged() {
     if (!mounted) return;
     final track = _handler.currentTrack;
+    if (_recorder.trackId != null && track?.id != _recorder.trackId) {
+      unawaited(_recorder.stop());
+    }
     if (track == null) {
       // Not from inside the notification: the navigator may be mid-update.
       Future.microtask(() {
@@ -136,6 +145,18 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     // A manual skip ends calibration: it was about the previous song.
     if (_calibrating != null && _calibrating!.id != track.id) _endCalibration();
     setState(() {});
+  }
+
+  void _onRecordingChanged() {
+    final message = _recorder.notice;
+    if (mounted && message != null) showAppToast(context, message: message);
+  }
+
+  Future<void> _startRecording(Track track) async {
+    final confirmed = await showVoiceRecordingOptions(context);
+    if (confirmed && mounted && _handler.currentTrack?.id == track.id) {
+      await _recorder.start(track);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -629,6 +650,29 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
             ],
           ),
         ),
+        if (VoiceRecorder.supported)
+          ListenableBuilder(
+            listenable: _recorder,
+            builder: (context, _) => IconButton(
+              tooltip: switch (_recorder.phase) {
+                VoiceRecordingPhase.idle => '跟唱录音',
+                VoiceRecordingPhase.starting => '正在开启麦克风',
+                VoiceRecordingPhase.recording => '停止录音',
+                VoiceRecordingPhase.saving => '正在保存录音',
+              },
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+              onPressed: switch (_recorder.phase) {
+                VoiceRecordingPhase.idle => () => _startRecording(track),
+                VoiceRecordingPhase.recording => _recorder.stop,
+                _ => null,
+              },
+              icon: _recorder.phase == VoiceRecordingPhase.recording
+                  ? const Icon(Icons.stop_circle_rounded,
+                      color: AppColors.danger)
+                  : const Icon(Icons.mic_none_rounded),
+            ),
+          ),
         ListenableBuilder(
           listenable: library,
           builder: (context, _) {

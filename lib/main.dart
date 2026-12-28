@@ -18,6 +18,8 @@ import 'services/track_naming.dart';
 import 'theme/app_theme.dart';
 import 'utils/snack.dart';
 
+const _appName = appFlavor == 'beta' ? 'BiliBeta' : 'BiliBeats';
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -56,7 +58,7 @@ Future<bool> _startAudio() async {
       builder: BiliBeatsAudioHandler.new,
       config: const AudioServiceConfig(
         androidNotificationChannelId: 'com.bilibeats.channel.audio',
-        androidNotificationChannelName: 'BiliBeats',
+        androidNotificationChannelName: _appName,
         // Resuming after an interruption must not need to start a new
         // foreground service from the background on Android 12+.
         androidStopForegroundOnPause: false,
@@ -92,7 +94,7 @@ class BiliBeatsApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'BiliBeats',
+      title: _appName,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme,
       // The system's own words (粘贴, 全选, 返回) in the app's language.
