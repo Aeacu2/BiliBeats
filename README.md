@@ -24,7 +24,9 @@
 BiliBeta（`com.bilibeats.app.beta`）可与正式版同时安装，各自保留资料库。在播放页点麦克风图标可开始跟唱录音，在「设置 → 我的录音」可试听或导出。
 
 ```bash
-ORG_GRADLE_PROJECT_bilibeatsBeta=true flutter build apk --release --flavor beta --target-platform android-arm64
+tool/fetch_song_model.sh
+flutter pub get --enforce-lockfile
+ORG_GRADLE_PROJECT_bilibeatsBeta=true flutter build apk --release --no-pub --flavor beta --target-platform android-arm64
 adb install -r build/app/outputs/flutter-apk/app-beta-release.apk
 ```
 
